@@ -1,0 +1,20 @@
+## Interface: 16001
+## Title: DualBoxHelper
+## Notes: Dualboxing assistant for cross-character bag stack consolidation, Pawn gear upgrades, and one-click trade staging.
+## Author: RelevantJesse
+## Version: 0.2.1
+## OptionalDeps: Pawn, Baganator
+## SavedVariables: DualBoxHelperDB
+## X-Category: Inventory
+## X-License: MIT
+## X-Website: https://github.com/RelevantJesse/DualBoxHelper
+# Uncomment and set your Project ID after creating the project on CurseForge:
+# ## X-Curse-Project-ID: 0000000
+
+Core.lua
+Comm.lua
+BagSync.lua
+GearSync.lua
+BagOverlay.lua
+TradeHelper.lua
+UI.lua

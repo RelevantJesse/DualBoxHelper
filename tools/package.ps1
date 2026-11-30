@@ -14,7 +14,9 @@ $addonFiles = @(
     'Core.lua',
     'Comm.lua',
     'BagSync.lua',
+    'BankSync.lua',
     'GearSync.lua',
+    'QuestSync.lua',
     'BagOverlay.lua',
     'TradeHelper.lua',
     'UI.lua'

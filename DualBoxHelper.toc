@@ -2,7 +2,7 @@
 ## Title: DualBoxHelper
 ## Notes: Dualboxing assistant for cross-character bag stack consolidation, Pawn gear upgrades, and one-click trade staging.
 ## Author: RelevantJesse
-## Version: 0.2.1
+## Version: 0.4.2
 ## OptionalDeps: Pawn, Baganator
 ## SavedVariables: DualBoxHelperDB
 ## X-Category: Inventory
@@ -14,7 +14,9 @@
 Core.lua
 Comm.lua
 BagSync.lua
+BankSync.lua
 GearSync.lua
+QuestSync.lua
 BagOverlay.lua
 TradeHelper.lua
 UI.lua

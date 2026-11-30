@@ -3,11 +3,14 @@ local _, DBH = ...
 local UI = {}
 DBH.UI = UI
 
-local WINDOW_WIDTH = 460
-local WINDOW_HEIGHT = 410
+local WINDOW_WIDTH = 476
+local WINDOW_HEIGHT = 446
 local ROW_HEIGHT = 30
 local VISIBLE_ROWS = 7
 local BACKDROP_TEMPLATE = BackdropTemplateMixin and "BackdropTemplate" or nil
+local TRACKER_WIDTH = 256
+local TRACKER_MAX_LINES = 16
+local TRACKER_LINE_HEIGHT = 17
 
 local COLORS = {
   bg = { 0.08, 0.09, 0.12, 0.94 },
@@ -131,6 +134,15 @@ function UI:CreateBadge()
       if DBH.BagSync then
         DBH.BagSync:ScanAndSync(true)
       end
+      if DBH.GearSync then
+        DBH.GearSync:ScanAndSync(true)
+      end
+      if DBH.QuestSync then
+        DBH.QuestSync:ScanAndSync(true)
+      end
+      if DBH.BankSync then
+        DBH.BankSync:ScanAndSync(true)
+      end
     else
       UI:ToggleMainFrame()
     end
@@ -229,6 +241,44 @@ local function CreateRow(parent, index)
 
   row:SetScript("OnEnter", function(self)
     if self.entry then
+      if self.entry.kind == "QUEST_HDR" then
+        GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
+        GameTooltip:SetText(self.entry.title or "Quest", COLORS.gold[1], COLORS.gold[2], COLORS.gold[3])
+        if self.entry.sharedStatus == "LOCAL_ONLY" then
+          GameTooltip:AddLine("Your partner does not have this quest in their log yet.", 1, 0.72, 0.35, true)
+        elseif self.entry.sharedStatus == "PEER_ONLY" then
+          GameTooltip:AddLine("Only your partner has this quest in their log.", 1, 0.72, 0.35, true)
+        elseif self.entry.allReady then
+          GameTooltip:AddLine("All tradeable objectives are collected for both characters! Use Quest Split at turn-in.", 0.30, 0.88, 0.48, true)
+        else
+          GameTooltip:AddLine(string.format("%d of %d tradeable objectives ready for both characters.", self.entry.readyCount or 0, self.entry.totalCount or 0), 0.9, 0.9, 0.9, true)
+        end
+        GameTooltip:Show()
+        return
+      elseif self.entry.kind == "QUEST_OBJ" then
+        GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
+        if self.entry.itemID and self.entry.itemID > 0 then
+          GameTooltip:SetItemByID(self.entry.itemID)
+          GameTooltip:AddLine(" ")
+        else
+          GameTooltip:SetText(self.entry.itemName or "Quest Item", 1, 1, 1)
+        end
+        local peerShort = DBH.state.activePeer and DBH:ShortName(DBH.state.activePeer) or "Partner"
+        GameTooltip:AddLine(string.format("Quest: %s", self.entry.title or ""), COLORS.gold[1], COLORS.gold[2], COLORS.gold[3])
+        GameTooltip:AddLine(string.format("Combined: %d / %d", self.entry.totalOwned or 0, self.entry.totalReq or 0), 1, 1, 1)
+        GameTooltip:AddLine(string.format("You: %d in bags (need %d)", self.entry.myOwned or 0, self.entry.myReq or 0), 0.85, 0.92, 1)
+        if DBH.state.activePeer then
+          GameTooltip:AddLine(string.format("%s: %d in bags (need %d)", peerShort, self.entry.peerOwned or 0, self.entry.peerReq or 0), 0.85, 0.92, 1)
+        end
+        if (self.entry.giveQty or 0) > 0 then
+          GameTooltip:AddLine(string.format("At turn-in: Split %d -> %s", self.entry.giveQty, peerShort), 0.30, 0.88, 0.48)
+        elseif (self.entry.receiveQty or 0) > 0 then
+          GameTooltip:AddLine(string.format("At turn-in: Receive %d <- %s", self.entry.receiveQty, peerShort), 0.96, 0.78, 0.28)
+        end
+        GameTooltip:Show()
+        return
+      end
+
       GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
       if self.entry.link then
         GameTooltip:SetHyperlink(self.entry.link)
@@ -300,7 +350,25 @@ function UI:CreateMainFrame()
   -- Title bar
   local title = f:CreateFontString(nil, "OVERLAY", "GameFontNormalLarge")
   title:SetPoint("TOPLEFT", 14, -12)
-  title:SetText("|cff4cc9f0DualBoxHelper|r |cff8899aaBag Optimizer|r")
+  title:SetText("|cff4cc9f0DualBoxHelper|r")
+
+  -- Tab selector pills in title bar
+  f.activeTab = "bags"
+  local tabBags = CreatePillButton(f, 88, 22, "Bags & Gear", function()
+    UI:SetActiveTab("bags")
+  end)
+  tabBags:SetPoint("LEFT", title, "RIGHT", 12, 0)
+
+  local tabBank = CreatePillButton(f, 80, 22, "Bank", function()
+    UI:SetActiveTab("bank")
+  end)
+  tabBank:SetPoint("LEFT", tabBags, "RIGHT", 5, 0)
+
+  local tabQuests = CreatePillButton(f, 108, 22, "Quests", function()
+    UI:SetActiveTab("quests")
+  end)
+  tabQuests:SetPoint("LEFT", tabBank, "RIGHT", 5, 0)
+  f.tabButtons = { bags = tabBags, bank = tabBank, quests = tabQuests }
 
   local closeBtn = CreateFrame("Button", nil, f, "UIPanelCloseButton")
   closeBtn:SetPoint("TOPRIGHT", -4, -4)
@@ -310,8 +378,8 @@ function UI:CreateMainFrame()
 
   -- Summary card
   local summaryCard = CreateFrame("Frame", nil, f, BACKDROP_TEMPLATE)
-  summaryCard:SetPoint("TOPLEFT", 12, -40)
-  summaryCard:SetPoint("TOPRIGHT", -12, -40)
+  summaryCard:SetPoint("TOPLEFT", 12, -42)
+  summaryCard:SetPoint("TOPRIGHT", -12, -42)
   summaryCard:SetHeight(64)
   ApplyBackdrop(summaryCard, COLORS.panel, COLORS.border)
 
@@ -330,43 +398,51 @@ function UI:CreateMainFrame()
   f.peerBtn = peerBtn
 
   local bagsText = summaryCard:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
-  bagsText:SetPoint("TOPLEFT", 10, -30)
-  bagsText:SetPoint("TOPRIGHT", -10, -30)
+  bagsText:SetPoint("TOPLEFT", 10, -29)
+  bagsText:SetPoint("TOPRIGHT", -10, -29)
   bagsText:SetJustifyH("LEFT")
+  bagsText:SetWordWrap(false)
   f.bagsText = bagsText
 
   local projectedText = summaryCard:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
   projectedText:SetPoint("TOPLEFT", 10, -45)
   projectedText:SetPoint("TOPRIGHT", -10, -45)
   projectedText:SetJustifyH("LEFT")
+  projectedText:SetWordWrap(false)
   f.projectedText = projectedText
 
-  -- Direction Mode Row
-  local modeLabel = f:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
-  modeLabel:SetPoint("TOPLEFT", 14, -114)
+  -- Direction Mode Row (shown on Bags & Gear tab)
+  local modeRow = CreateFrame("Frame", nil, f)
+  modeRow:SetPoint("TOPLEFT", 12, -112)
+  modeRow:SetPoint("TOPRIGHT", -12, -112)
+  modeRow:SetHeight(26)
+  f.modeRow = modeRow
+
+  local modeLabel = modeRow:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+  modeLabel:SetPoint("LEFT", 2, 0)
   modeLabel:SetText("Stack rule:")
   modeLabel:SetTextColor(COLORS.muted[1], COLORS.muted[2], COLORS.muted[3])
 
   local modeButtons = {}
-  local btnBalance = CreatePillButton(f, 78, 22, "Balance", function()
+  local btnBalance = CreatePillButton(modeRow, 78, 22, "Balance", function()
     DBH:SetDirectionPolicy("balance", nil, true)
   end)
   btnBalance:SetPoint("LEFT", modeLabel, "RIGHT", 8, 0)
   modeButtons.balance = btnBalance
 
-  local btnOneWay = CreatePillButton(f, 76, 22, "One-Way", function()
+  local btnOneWay = CreatePillButton(modeRow, 76, 22, "One-Way", function()
     DBH:SetDirectionPolicy("oneway", nil, true)
   end)
   btnOneWay:SetPoint("LEFT", btnBalance, "RIGHT", 6, 0)
   modeButtons.oneway = btnOneWay
 
-  local btnMe = CreatePillButton(f, 88, 22, "Keep on Me", function()
+  local btnMe = CreatePillButton(modeRow, 88, 22, "Keep on Me", function()
     DBH:SetDirectionPolicy("keeper", DBH:GetPlayerFullName(), true)
   end)
   btnMe:SetPoint("LEFT", btnOneWay, "RIGHT", 6, 0)
   modeButtons.me = btnMe
 
-  local btnPartner = CreatePillButton(f, 94, 22, "Keep Partner", function()
+  local btnPartner = CreatePillButton(modeRow, 94, 22, "Keep Partner", function()
     if DBH.state.activePeer then
       DBH:SetDirectionPolicy("keeper", DBH.state.activePeer, true)
     end
@@ -376,10 +452,69 @@ function UI:CreateMainFrame()
 
   f.modeButtons = modeButtons
 
+  -- Quest Controls Row (shown on Quests tab)
+  local questRow = CreateFrame("Frame", nil, f)
+  questRow:SetPoint("TOPLEFT", 12, -112)
+  questRow:SetPoint("TOPRIGHT", -12, -112)
+  questRow:SetHeight(26)
+  questRow:Hide()
+  f.questRow = questRow
+
+  local questHint = questRow:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+  questHint:SetPoint("LEFT", 2, 0)
+  questHint:SetText("Tracks uncapped combined bag counts for tradeable quest items.")
+  questHint:SetTextColor(COLORS.muted[1], COLORS.muted[2], COLORS.muted[3])
+
+  local trackerToggleBtn = CreatePillButton(questRow, 114, 22, "Mini-HUD: ON", function()
+    DBH.db.showQuestTracker = not DBH.db.showQuestTracker
+    UI:RefreshQuestTracker()
+    UI:Refresh()
+  end)
+  trackerToggleBtn:SetPoint("RIGHT", 0, 0)
+  f.trackerToggleBtn = trackerToggleBtn
+
+  -- Bank Actions Row (shown on Bank tab)
+  local bankRow = CreateFrame("Frame", nil, f)
+  bankRow:SetPoint("TOPLEFT", 12, -112)
+  bankRow:SetPoint("TOPRIGHT", -12, -112)
+  bankRow:SetHeight(26)
+  bankRow:Hide()
+  f.bankRow = bankRow
+
+  local bankStatusLabel = bankRow:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+  bankStatusLabel:SetPoint("LEFT", 2, 0)
+  bankStatusLabel:SetPoint("RIGHT", -294, 0)
+  bankStatusLabel:SetJustifyH("LEFT")
+  bankStatusLabel:SetWordWrap(false)
+  bankStatusLabel:SetTextColor(COLORS.muted[1], COLORS.muted[2], COLORS.muted[3])
+  f.bankStatusLabel = bankStatusLabel
+
+  local depositBtn = CreateFrame("Button", nil, bankRow, "UIPanelButtonTemplate")
+  depositBtn:SetSize(138, 22)
+  depositBtn:SetPoint("RIGHT", -148, 0)
+  depositBtn:SetText("Deposit Matches")
+  depositBtn:SetScript("OnClick", function()
+    if DBH.BankSync then
+      DBH.BankSync:DepositLocalMatches()
+    end
+  end)
+  f.depositBtn = depositBtn
+
+  local withdrawBtn = CreateFrame("Button", nil, bankRow, "UIPanelButtonTemplate")
+  withdrawBtn:SetSize(144, 22)
+  withdrawBtn:SetPoint("RIGHT", 0, 0)
+  withdrawBtn:SetText("Withdraw to Trade")
+  withdrawBtn:SetScript("OnClick", function()
+    if DBH.BankSync then
+      DBH.BankSync:WithdrawOutgoingForTrade()
+    end
+  end)
+  f.withdrawBtn = withdrawBtn
+
   -- List Container
   local listBox = CreateFrame("Frame", nil, f, BACKDROP_TEMPLATE)
-  listBox:SetPoint("TOPLEFT", 12, -142)
-  listBox:SetPoint("TOPRIGHT", -12, -142)
+  listBox:SetPoint("TOPLEFT", 12, -144)
+  listBox:SetPoint("TOPRIGHT", -12, -144)
   listBox:SetHeight(VISIBLE_ROWS * ROW_HEIGHT + 8)
   ApplyBackdrop(listBox, COLORS.panel, COLORS.border)
 
@@ -445,6 +580,12 @@ function UI:CreateMainFrame()
     if DBH.GearSync then
       DBH.GearSync:ScanAndSync(true)
     end
+    if DBH.QuestSync then
+      DBH.QuestSync:ScanAndSync(true)
+    end
+    if DBH.BankSync then
+      DBH.BankSync:ScanAndSync(true)
+    end
   end)
   f.syncBtn = syncBtn
 
@@ -464,7 +605,12 @@ function UI:CreateMainFrame()
   stageBtn:SetPoint("BOTTOMRIGHT", -12, 12)
   stageBtn:SetText("Stage Trade")
   stageBtn:SetScript("OnClick", function()
-    if DBH.TradeHelper then
+    if not DBH.TradeHelper then
+      return
+    end
+    if f.activeTab == "quests" then
+      DBH.TradeHelper:StageQuestSplits()
+    else
       DBH.TradeHelper:StageRecommendedItems()
     end
   end)
@@ -472,6 +618,19 @@ function UI:CreateMainFrame()
 
   f:Hide()
   self.frame = f
+end
+
+function UI:SetActiveTab(tabName)
+  if not self.frame then
+    return
+  end
+  if tabName == "quests" or tabName == "bank" then
+    self.frame.activeTab = tabName
+  else
+    self.frame.activeTab = "bags"
+  end
+  self.frame.scrollOffset = 0
+  self:Refresh()
 end
 
 function UI:RenderRows()
@@ -497,33 +656,95 @@ function UI:RenderRows()
     if entry then
       row.entry = entry
       row.itemID = entry.itemID
-      local lookup = entry.link or entry.itemString or entry.itemID
-      local name, link, _, _, _, _, _, _, _, icon = DBH.API.GetItemInfo(lookup)
-      row.icon:SetTexture(icon or "Interface\\Icons\\INV_Misc_QuestionMark")
-      row.nameText:SetText(link or entry.link or name or ("Item #" .. tostring(entry.itemID)))
 
-      if entry.kind == "GEAR_OUT" then
-        row.dirTag:SetText("GEAR ->")
-        row.dirTag:SetTextColor(COLORS.gearOut[1], COLORS.gearOut[2], COLORS.gearOut[3])
-        local pctText = DBH.GearSync and DBH.GearSync:FormatPct(entry.pctInt) or "UPG"
-        row.mathText:SetText(string.format("|cff40ebc7%s|r  |cff9ab4c7Pawn|r", pctText))
-      elseif entry.kind == "GEAR_IN" then
-        row.dirTag:SetText("<- GEAR")
-        row.dirTag:SetTextColor(COLORS.gearIn[1], COLORS.gearIn[2], COLORS.gearIn[3])
-        local pctText = DBH.GearSync and DBH.GearSync:FormatPct(entry.pctInt) or "UPG"
-        row.mathText:SetText(string.format("|cff73d1ff%s|r  |cff9ab4c7Pawn|r", pctText))
-      elseif entry.kind == "OUT" then
-        row.dirTag:SetText("GIVE ->")
-        row.dirTag:SetTextColor(COLORS.good[1], COLORS.good[2], COLORS.good[3])
-        row.mathText:SetText(string.format("|cff4ce080-%d|r  (%d+%d/%d)", entry.qty, entry.qty, entry.receiverExisting, entry.maxStack))
-      elseif entry.kind == "IN" then
-        row.dirTag:SetText("<- GET")
+      if entry.kind == "QUEST_HDR" then
+        row.bg:SetColorTexture(0.18, 0.22, 0.29, 0.85)
+        row.icon:SetTexture("Interface\\GossipFrame\\AvailableQuestIcon")
+        row.dirTag:SetText("QUEST")
         row.dirTag:SetTextColor(COLORS.gold[1], COLORS.gold[2], COLORS.gold[3])
-        row.mathText:SetText(string.format("|cfff5c747+%d|r  (%d+%d/%d)", entry.qty, entry.receiverExisting, entry.qty, entry.maxStack))
+        row.nameText:SetText("|cffffd166" .. (entry.title or "Quest") .. "|r")
+        if entry.sharedStatus == "LOCAL_ONLY" then
+          row.mathText:SetText("|cffff9944Alt missing|r")
+        elseif entry.sharedStatus == "PEER_ONLY" then
+          row.mathText:SetText("|cffff9944You missing|r")
+        elseif entry.allReady then
+          row.mathText:SetText("|cff4ce080READY!|r")
+        else
+          row.mathText:SetText(string.format("|cffaab4c4%d/%d done|r", entry.readyCount or 0, entry.totalCount or 0))
+        end
+      elseif entry.kind == "QUEST_OBJ" then
+        row.bg:SetColorTexture(0.14, 0.17, 0.22, (i % 2 == 0) and 0.55 or 0.30)
+        local lookup = (entry.itemID and entry.itemID > 0) and entry.itemID or entry.itemName
+        local _, link, _, _, _, _, _, _, _, icon = DBH.API.GetItemInfo(lookup)
+        row.icon:SetTexture(icon or "Interface\\Icons\\INV_Misc_Bag_08")
+        row.nameText:SetText(link or entry.itemName or "Quest Item")
+
+        if (entry.giveQty or 0) > 0 then
+          row.dirTag:SetText(string.format("SPLIT %d", entry.giveQty))
+          row.dirTag:SetTextColor(COLORS.good[1], COLORS.good[2], COLORS.good[3])
+        elseif (entry.receiveQty or 0) > 0 then
+          row.dirTag:SetText(string.format("<- %d", entry.receiveQty))
+          row.dirTag:SetTextColor(COLORS.gold[1], COLORS.gold[2], COLORS.gold[3])
+        elseif entry.isReady then
+          row.dirTag:SetText("READY")
+          row.dirTag:SetTextColor(COLORS.good[1], COLORS.good[2], COLORS.good[3])
+        else
+          row.dirTag:SetText("FARM")
+          row.dirTag:SetTextColor(COLORS.muted[1], COLORS.muted[2], COLORS.muted[3])
+        end
+
+        local colorHex = entry.isReady and "|cff4ce080" or "|cffffffff"
+        row.mathText:SetText(string.format("%s%d/%d|r |cff8899aa(%d+%d)|r", colorHex, entry.totalOwned or 0, entry.totalReq or 0, entry.myOwned or 0, entry.peerOwned or 0))
       else
-        row.dirTag:SetText("LOCAL")
-        row.dirTag:SetTextColor(COLORS.purple[1], COLORS.purple[2], COLORS.purple[3])
-        row.mathText:SetText(string.format("|cffbd8ff5-%d slot%s|r (%d/%d)", entry.slotsSaved, entry.slotsSaved == 1 and "" or "s", entry.count, entry.maxStack))
+        row.bg:SetColorTexture(0.14, 0.17, 0.22, (i % 2 == 0) and 0.55 or 0.30)
+        local lookup = entry.link or entry.itemString or entry.itemID
+        local name, link, _, _, _, _, _, _, _, icon = DBH.API.GetItemInfo(lookup)
+        row.icon:SetTexture(icon or "Interface\\Icons\\INV_Misc_QuestionMark")
+        row.nameText:SetText(link or entry.link or name or ("Item #" .. tostring(entry.itemID)))
+
+        if entry.kind == "GEAR_OUT" then
+          row.dirTag:SetText("GEAR ->")
+          row.dirTag:SetTextColor(COLORS.gearOut[1], COLORS.gearOut[2], COLORS.gearOut[3])
+          local pctText = DBH.GearSync and DBH.GearSync:FormatPct(entry.pctInt) or "UPG"
+          row.mathText:SetText(string.format("|cff40ebc7%s|r  |cff9ab4c7Pawn|r", pctText))
+        elseif entry.kind == "GEAR_IN" then
+          row.dirTag:SetText("<- GEAR")
+          row.dirTag:SetTextColor(COLORS.gearIn[1], COLORS.gearIn[2], COLORS.gearIn[3])
+          local pctText = DBH.GearSync and DBH.GearSync:FormatPct(entry.pctInt) or "UPG"
+          row.mathText:SetText(string.format("|cff73d1ff%s|r  |cff9ab4c7Pawn|r", pctText))
+        elseif entry.kind == "BANK_DEPOSIT" then
+          row.dirTag:SetText("DEPOSIT")
+          row.dirTag:SetTextColor(COLORS.gearOut[1], COLORS.gearOut[2], COLORS.gearOut[3])
+          row.mathText:SetText(string.format("|cff40ebc7->Bank|r (%d+%d/%d)", entry.qty, entry.bankExisting, entry.maxStack))
+        elseif entry.kind == "BANK_WITHDRAW" then
+          row.dirTag:SetText("PULL ->")
+          row.dirTag:SetTextColor(COLORS.good[1], COLORS.good[2], COLORS.good[3])
+          row.mathText:SetText(string.format("|cff4ce080-%d|r  (%d+%d/%d)", entry.qty, entry.qty, entry.receiverExisting, entry.maxStack))
+        elseif entry.kind == "BANK_TRADE_OUT" then
+          row.dirTag:SetText("TRADE->")
+          row.dirTag:SetTextColor(COLORS.good[1], COLORS.good[2], COLORS.good[3])
+          row.mathText:SetText(string.format("|cff4ce080-%d bag|r (%d+%d/%d)", entry.qty, entry.qty, entry.receiverExisting, entry.maxStack))
+        elseif entry.kind == "BANK_IN" then
+          row.dirTag:SetText("<- BANK")
+          row.dirTag:SetTextColor(COLORS.gold[1], COLORS.gold[2], COLORS.gold[3])
+          row.mathText:SetText(string.format("|cfff5c747+%d|r  (%d+%d/%d)", entry.qty, entry.receiverExisting, entry.qty, entry.maxStack))
+        elseif entry.kind == "BANK_LOCAL" then
+          row.dirTag:SetText("BANK")
+          row.dirTag:SetTextColor(COLORS.purple[1], COLORS.purple[2], COLORS.purple[3])
+          row.mathText:SetText(string.format("|cffbd8ff5-%d slot%s|r (%d/%d)", entry.slotsSaved, entry.slotsSaved == 1 and "" or "s", entry.count, entry.maxStack))
+        elseif entry.kind == "OUT" then
+          row.dirTag:SetText("GIVE ->")
+          row.dirTag:SetTextColor(COLORS.good[1], COLORS.good[2], COLORS.good[3])
+          row.mathText:SetText(string.format("|cff4ce080-%d|r  (%d+%d/%d)", entry.qty, entry.qty, entry.receiverExisting, entry.maxStack))
+        elseif entry.kind == "IN" then
+          row.dirTag:SetText("<- GET")
+          row.dirTag:SetTextColor(COLORS.gold[1], COLORS.gold[2], COLORS.gold[3])
+          row.mathText:SetText(string.format("|cfff5c747+%d|r  (%d+%d/%d)", entry.qty, entry.receiverExisting, entry.qty, entry.maxStack))
+        else
+          row.dirTag:SetText("LOCAL")
+          row.dirTag:SetTextColor(COLORS.purple[1], COLORS.purple[2], COLORS.purple[3])
+          row.mathText:SetText(string.format("|cffbd8ff5-%d slot%s|r (%d/%d)", entry.slotsSaved, entry.slotsSaved == 1 and "" or "s", entry.count, entry.maxStack))
+        end
       end
 
       row:Show()
@@ -542,14 +763,95 @@ function UI:UpdateActionButtons()
   end
 
   local plan = DBH.state.lastPlan
+  local qPlan = DBH.state.lastQuestPlan
   local hasPeer = plan and plan.peerName ~= nil and plan.peerName ~= DBH.state.mockPeerName
-  local outgoingCount = (plan and plan.outgoing and #plan.outgoing or 0) + (plan and plan.gearOutgoing and #plan.gearOutgoing or 0)
 
   if hasPeer then
     f.tradeBtn:Enable()
   else
     f.tradeBtn:Disable()
   end
+
+  if f.activeTab == "quests" then
+    local splitOutCount = qPlan and qPlan.outgoingSplits and #qPlan.outgoingSplits or 0
+    if DBH.state.tradeOpen and DBH.TradeHelper then
+      local unstagedQ, totalQ = DBH.TradeHelper:GetUnstagedQuestSplitCount()
+      if totalQ > 0 and unstagedQ == 0 then
+        f.stageBtn:SetText("Quest Staged! Click Trade")
+        f.stageBtn:Disable()
+      elseif unstagedQ > 0 then
+        local batch = math.min(6, unstagedQ)
+        f.stageBtn:SetText(string.format("Stage Quest Split (%d)", batch))
+        f.stageBtn:Enable()
+      else
+        f.stageBtn:SetText("No Quest Splits Needed")
+        f.stageBtn:Disable()
+      end
+    else
+      if splitOutCount > 0 then
+        f.stageBtn:SetText(string.format("Open Trade to Split (%d)", math.min(6, splitOutCount)))
+      else
+        f.stageBtn:SetText("Stage Quest Split")
+      end
+      f.stageBtn:Disable()
+    end
+    return
+  end
+
+  if f.activeTab == "bank" then
+    local withdrawCount, depositCount, readyTradeCount = 0, 0, 0
+    if DBH.BankSync then
+      withdrawCount, depositCount, readyTradeCount = DBH.BankSync:GetActionableCounts()
+    end
+
+    if f.depositBtn then
+      f.depositBtn:SetText(depositCount > 0 and string.format("Deposit (%d)", depositCount) or "Deposit Matches")
+      if DBH.state.bankOpen and depositCount > 0 then
+        f.depositBtn:Enable()
+      else
+        f.depositBtn:Disable()
+      end
+    end
+    if f.withdrawBtn then
+      f.withdrawBtn:SetText(withdrawCount > 0 and string.format("Withdraw (%d)", withdrawCount) or "Withdraw to Trade")
+      if DBH.state.bankOpen and withdrawCount > 0 then
+        f.withdrawBtn:Enable()
+      else
+        f.withdrawBtn:Disable()
+      end
+    end
+
+    if DBH.state.tradeOpen and DBH.TradeHelper then
+      local unstagedCount, totalOut = DBH.TradeHelper:GetUnstagedOutgoingCount()
+      if totalOut > 0 and unstagedCount == 0 then
+        if DBH.TradeHelper:GetFilledTradeSlotCount() > 0 then
+          f.stageBtn:SetText("Staged! Click Trade")
+        else
+          f.stageBtn:SetText("Withdraw Items First")
+        end
+        f.stageBtn:Disable()
+      elseif unstagedCount > 0 then
+        local batch = math.min(6, unstagedCount)
+        f.stageBtn:SetText(string.format("Stage Trade (%d item%s)", batch, batch == 1 and "" or "s"))
+        f.stageBtn:Enable()
+      else
+        f.stageBtn:SetText("Withdraw Items First")
+        f.stageBtn:Disable()
+      end
+    else
+      if readyTradeCount > 0 then
+        f.stageBtn:SetText(string.format("Open Trade (%d ready)", math.min(6, readyTradeCount)))
+      elseif withdrawCount > 0 then
+        f.stageBtn:SetText("Withdraw First, Then Trade")
+      else
+        f.stageBtn:SetText("Stage Trade")
+      end
+      f.stageBtn:Disable()
+    end
+    return
+  end
+
+  local outgoingCount = (plan and plan.outgoing and #plan.outgoing or 0) + (plan and plan.gearOutgoing and #plan.gearOutgoing or 0)
 
   if DBH.state.tradeOpen and DBH.TradeHelper then
     local unstagedCount, totalOut = DBH.TradeHelper:GetUnstagedOutgoingCount()
@@ -576,14 +878,29 @@ end
 
 function UI:Refresh()
   local plan = DBH.state.lastPlan
+  local qPlan = DBH.state.lastQuestPlan
+  local bPlan = DBH.state.lastBankPlan
   local crossSaved = plan and plan.crossSlotsSaved or 0
   local selfSaved = plan and plan.localSelfSlotsSaved or 0
   local gearCount = plan and plan.gearUpgradeCount or 0
+  local readyQuests = qPlan and qPlan.readyQuests or 0
+  local totalQuests = qPlan and qPlan.totalQuests or 0
+  local bankSaved = bPlan and ((bPlan.crossSlotsSaved or 0) + (bPlan.localDepositCount or 0)) or 0
+  local _, _, bankReadyToTrade = 0, 0, 0
+  if DBH.BankSync then
+    _, _, bankReadyToTrade = DBH.BankSync:GetActionableCounts()
+  end
   local hasPeer = plan and plan.peerName ~= nil
 
   -- Update Floating Pill
   if self.badge then
-    if not hasPeer then
+    if DBH.state.bankOpen and bankSaved > 0 then
+      self.badge.dot:SetVertexColor(COLORS.gearOut[1], COLORS.gearOut[2], COLORS.gearOut[3], 1)
+      self.badge.text:SetText(string.format("DBH: Save %d bank slot%s!", bankSaved, bankSaved == 1 and "" or "s"))
+    elseif bankReadyToTrade > 0 then
+      self.badge.dot:SetVertexColor(COLORS.good[1], COLORS.good[2], COLORS.good[3], 1)
+      self.badge.text:SetText(string.format("DBH: Trade %d bank item%s!", bankReadyToTrade, bankReadyToTrade == 1 and "" or "s"))
+    elseif not hasPeer then
       if selfSaved > 0 then
         self.badge.dot:SetVertexColor(COLORS.purple[1], COLORS.purple[2], COLORS.purple[3], 1)
         self.badge.text:SetText(string.format("DBH: Stack %d local", selfSaved))
@@ -600,6 +917,9 @@ function UI:Refresh()
     elseif crossSaved > 0 then
       self.badge.dot:SetVertexColor(COLORS.good[1], COLORS.good[2], COLORS.good[3], 1)
       self.badge.text:SetText(string.format("DBH: Save %d slot%s!", crossSaved, crossSaved == 1 and "" or "s"))
+    elseif readyQuests > 0 then
+      self.badge.dot:SetVertexColor(COLORS.gold[1], COLORS.gold[2], COLORS.gold[3], 1)
+      self.badge.text:SetText(string.format("DBH: %d quest%s ready!", readyQuests, readyQuests == 1 and "" or "s"))
     elseif selfSaved > 0 then
       self.badge.dot:SetVertexColor(COLORS.purple[1], COLORS.purple[2], COLORS.purple[3], 1)
       self.badge.text:SetText(string.format("DBH: Stack %d local", selfSaved))
@@ -610,6 +930,9 @@ function UI:Refresh()
     self:UpdateBadgeVisibility()
   end
 
+  -- Refresh compact quest supply mini-tracker HUD
+  self:RefreshQuestTracker()
+
   if not self.frame then
     return
   end
@@ -617,6 +940,32 @@ function UI:Refresh()
   local f = self.frame
   local meShort = DBH:ShortName(DBH:GetPlayerFullName())
   local peerShort = hasPeer and DBH:ShortName(plan.peerName) or nil
+  local isQuestsTab = (f.activeTab == "quests")
+  local isBankTab = (f.activeTab == "bank")
+  local isBagsTab = (not isQuestsTab and not isBankTab)
+
+  -- Tabs highlight & label
+  f.tabButtons.bags:SetActive(isBagsTab)
+  f.tabButtons.bank:SetActive(isBankTab)
+  f.tabButtons.quests:SetActive(isQuestsTab)
+  if bankSaved > 0 then
+    f.tabButtons.bank.label:SetText(string.format("Bank (%d)", bankSaved))
+  else
+    f.tabButtons.bank.label:SetText("Bank")
+  end
+  if readyQuests > 0 then
+    f.tabButtons.quests.label:SetText(string.format("Quests (%d!)", readyQuests))
+  elseif totalQuests > 0 then
+    f.tabButtons.quests.label:SetText(string.format("Quests (%d)", totalQuests))
+  else
+    f.tabButtons.quests.label:SetText("Quests")
+  end
+
+  f.modeRow:SetShown(isBagsTab)
+  f.bankRow:SetShown(isBankTab)
+  f.questRow:SetShown(isQuestsTab)
+  f.trackerToggleBtn.label:SetText(DBH.db.showQuestTracker and "Mini-HUD: ON" or "Mini-HUD: OFF")
+  f.trackerToggleBtn:SetActive(DBH.db.showQuestTracker)
 
   -- Peer switcher button
   local peers = DBH.BagSync and DBH.BagSync:GetPeerList() or {}
@@ -637,7 +986,60 @@ function UI:Refresh()
   f.modeButtons.partner:SetActive(mode == "keeper" and keeper ~= nil and keeper ~= meLower)
 
   -- Summary text
-  if not hasPeer then
+  if isBankTab then
+    local localScanned = bPlan and bPlan.localScanned
+    local peerScanned = bPlan and bPlan.peerScanned
+    local localTag = (bPlan and bPlan.localLive) and "|cff4ce080Live|r" or (localScanned and "|cffaab4c4Cached|r" or "|cffff9944Unscanned|r")
+    local peerTag = (bPlan and bPlan.peerLive) and "|cff4ce080Live|r" or (peerScanned and "|cffaab4c4Cached|r" or "|cffff9944Unscanned|r")
+    f.bankStatusLabel:SetText(DBH.state.bankOpen and "|cff4ce080Bank Open|r" or "|cff8899aaOpen Bank to act|r")
+
+    if not localScanned and not peerScanned then
+      f.savingsText:SetText("|cffaab4c4Open your Bank on both characters to scan & sync|r")
+      f.bagsText:SetText("DualBoxHelper remembers your Bank even after you walk away.")
+      f.projectedText:SetText("|cff8899aaVisit any Bank NPC on each toon to populate Bank Sync.|r")
+    elseif bankSaved > 0 then
+      f.savingsText:SetText(string.format(
+        "|cff4ce080Can free %d bank/bag slot%s%s!|r",
+        bankSaved,
+        bankSaved == 1 and "" or "s",
+        peerShort and (" with " .. peerShort) or ""
+      ))
+      f.bagsText:SetText(string.format(
+        "You (%s): %d/%d free   |   %s (%s): %d/%d free",
+        localTag, bPlan.localBankFree or 0, bPlan.localBankTotal or 0,
+        peerShort or "Partner", peerTag, bPlan.peerBankFree or 0, bPlan.peerBankTotal or 0
+      ))
+      f.projectedText:SetText("|cff88d4ff1)|r Withdraw  |cff88d4ff2)|r Close both Banks & Trade  |cff88d4ff3)|r Partner Deposits")
+    else
+      f.savingsText:SetText(string.format("|cff4cc9f0Banks optimal%s (0 bank slots to free)|r", peerShort and (" with " .. peerShort) or ""))
+      f.bagsText:SetText(string.format(
+        "You (%s): %d/%d free   |   %s (%s): %d/%d free",
+        localTag, bPlan.localBankFree or 0, bPlan.localBankTotal or 0,
+        peerShort or "Partner", peerTag, bPlan.peerBankFree or 0, bPlan.peerBankTotal or 0
+      ))
+      if not localScanned or (peerShort and not peerScanned) then
+        f.projectedText:SetText("|cffff9944Open Bank on any 'Unscanned' character to compare both banks.|r")
+      else
+        f.projectedText:SetText("|cff8899aaAll shared bank & bag-to-bank partial stacks are consolidated.|r")
+      end
+    end
+  elseif isQuestsTab then
+    local splitOut = qPlan and qPlan.outgoingSplits and #qPlan.outgoingSplits or 0
+    local splitIn = qPlan and qPlan.incomingSplits and #qPlan.incomingSplits or 0
+    if totalQuests == 0 then
+      f.savingsText:SetText("|cffaab4c4No active tradeable collect quests|r")
+      f.bagsText:SetText("Accept a tradeable collect quest (e.g. Westfall Stew) to track combined totals.")
+      f.projectedText:SetText("|cff8899aaSoulbound quest drops are excluded automatically.|r")
+    elseif readyQuests > 0 then
+      f.savingsText:SetText(string.format("|cff4ce080%d of %d quest%s ready for BOTH characters!|r", readyQuests, totalQuests, totalQuests == 1 and "" or "s"))
+      f.bagsText:SetText(string.format("Synced with %s   |   Turn-in splits: %d out, %d in", peerShort or "solo", splitOut, splitIn))
+      f.projectedText:SetText("|cff88d4ffAt quest giver:|r Open trade and click |cff4ce080Stage Quest Split|r to divide exact stacks.")
+    else
+      f.savingsText:SetText(string.format("|cffffd166Tracking %d tradeable collect quest%s|r", totalQuests, totalQuests == 1 and "" or "s"))
+      f.bagsText:SetText(string.format("Combined uncapped bag counts across %s & %s", meShort, peerShort or "(waiting for partner)"))
+      f.projectedText:SetText("|cff8899aaYou'll get a Ready alert the moment combined bags hit 100% for both.|r")
+    end
+  elseif not hasPeer then
     f.savingsText:SetText("|cffaab4c4No dualbox partner synced yet|r")
     f.bagsText:SetText(string.format("%s: %d/%d general slots free", meShort, plan and plan.localFree or 0, plan and plan.localTotal or 0))
     f.projectedText:SetText("|cff8899aaGroup with your alt (both running DualBoxHelper) or use /dbh test|r")
@@ -681,9 +1083,60 @@ function UI:Refresh()
     end
   end
 
-  -- Build display rows: Pawn gear upgrades first (OUT then IN), then bag stack consolidations, then local self-stack
+  -- Build display rows for active tab
   local display = {}
-  if plan then
+  if isBankTab then
+    if bPlan then
+      for _, dep in ipairs(bPlan.localDeposits or {}) do
+        table.insert(display, dep)
+      end
+      for _, rec in ipairs(bPlan.allTransfers or {}) do
+        table.insert(display, rec)
+      end
+      for _, loc in ipairs(bPlan.localBankSelfItems or {}) do
+        table.insert(display, {
+          kind = "BANK_LOCAL",
+          itemID = loc.itemID,
+          count = loc.count,
+          maxStack = loc.maxStack,
+          slotsSaved = loc.slotsSaved,
+        })
+      end
+    end
+  elseif isQuestsTab then
+    if qPlan and qPlan.quests then
+      for _, q in ipairs(qPlan.quests) do
+        table.insert(display, {
+          kind = "QUEST_HDR",
+          questID = q.questID,
+          title = q.title,
+          sharedStatus = q.sharedStatus,
+          readyCount = q.readyCount,
+          totalCount = q.totalCount,
+          allReady = q.allReady,
+        })
+        for _, obj in ipairs(q.objectives or {}) do
+          table.insert(display, {
+            kind = "QUEST_OBJ",
+            questID = q.questID,
+            title = q.title,
+            itemName = obj.itemName,
+            itemID = obj.itemID,
+            myReq = obj.myReq,
+            peerReq = obj.peerReq,
+            totalReq = obj.totalReq,
+            myOwned = obj.myOwned,
+            peerOwned = obj.peerOwned,
+            totalOwned = obj.totalOwned,
+            remaining = obj.remaining,
+            isReady = obj.isReady,
+            giveQty = obj.giveQty,
+            receiveQty = obj.receiveQty,
+          })
+        end
+      end
+    end
+  elseif plan then
     for _, g in ipairs(plan.gearOutgoing or {}) do
       table.insert(display, g)
     end
@@ -712,7 +1165,15 @@ function UI:Refresh()
 
   f.displayEntries = display
   if #display == 0 then
-    if hasPeer then
+    if isBankTab then
+      if bPlan and (bPlan.localScanned or bPlan.peerScanned) then
+        f.emptyText:SetText("No overlapping partial stacks between your Banks & Bags right now.")
+      else
+        f.emptyText:SetText("Open your Bank on both characters to scan and compare bank stacks.\n\nBank contents stay cached automatically between visits.")
+      end
+    elseif isQuestsTab then
+      f.emptyText:SetText("No active tradeable item-collection quests found.\n\nQuests like Westfall Stew will appear here automatically with combined dualbox totals.")
+    elseif hasPeer then
       f.emptyText:SetText("No overlapping partial stacks or Pawn gear upgrades right now.")
     else
       f.emptyText:SetText("Waiting for partner's bag snapshot...\n\nMake sure both characters have DualBoxHelper enabled and are in the same party (or set /dbh partner Name).")
@@ -726,9 +1187,225 @@ function UI:Refresh()
   self:UpdateActionButtons()
 end
 
-function UI:ShowMainFrame()
+-- =========================================================================
+-- Auto-Hiding Quest Supply Mini-Tracker HUD
+-- =========================================================================
+
+function UI:CreateQuestTracker()
+  if self.questTracker then
+    return
+  end
+
+  local t = CreateFrame("Frame", "DualBoxHelperQuestTracker", UIParent, BACKDROP_TEMPLATE)
+  t:SetWidth(TRACKER_WIDTH)
+  t:SetHeight(60)
+  t:SetFrameStrata("MEDIUM")
+  t:SetClampedToScreen(true)
+  t:SetMovable(true)
+  t:EnableMouse(true)
+  t:RegisterForDrag("LeftButton")
+  ApplyBackdrop(t, { 0.07, 0.08, 0.11, 0.86 }, COLORS.border)
+  RestoreFramePosition(t, "trackerPos", "RIGHT", -40, 80)
+
+  local function StartTrackerDrag()
+    t:StartMoving()
+  end
+  local function StopTrackerDrag()
+    t:StopMovingOrSizing()
+    SaveFramePosition(t, "trackerPos")
+  end
+
+  t:SetScript("OnDragStart", StartTrackerDrag)
+  t:SetScript("OnDragStop", StopTrackerDrag)
+
+  local headerBtn = CreateFrame("Button", nil, t)
+  headerBtn:SetPoint("TOPLEFT", 6, -4)
+  headerBtn:SetPoint("TOPRIGHT", -26, -4)
+  headerBtn:SetHeight(18)
+  headerBtn:RegisterForDrag("LeftButton")
+  headerBtn:SetScript("OnDragStart", StartTrackerDrag)
+  headerBtn:SetScript("OnDragStop", StopTrackerDrag)
+  headerBtn:SetScript("OnClick", function()
+    UI:ShowMainFrame("quests")
+  end)
+  headerBtn:SetScript("OnEnter", function(selfBtn)
+    GameTooltip:SetOwner(selfBtn, "ANCHOR_LEFT")
+    GameTooltip:SetText("DualBoxHelper Quest Supply", COLORS.accent[1], COLORS.accent[2], COLORS.accent[3])
+    GameTooltip:AddLine("Click: Open Quests tab", 1, 1, 1)
+    GameTooltip:AddLine("Drag panel: Move tracker", 0.75, 0.75, 0.75)
+    GameTooltip:AddLine("Use /dbh tracker to disable", 0.65, 0.65, 0.65)
+    GameTooltip:Show()
+  end)
+  headerBtn:SetScript("OnLeave", function()
+    GameTooltip:Hide()
+  end)
+
+  local title = headerBtn:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
+  title:SetPoint("LEFT", 2, 0)
+  title:SetText("|cff4cc9f0DBH Quest Supply|r")
+  t.title = title
+
+  local collapseBtn = CreatePillButton(t, 18, 16, "-", function()
+    DBH.db.trackerCollapsed = not DBH.db.trackerCollapsed
+    UI:RefreshQuestTracker()
+  end)
+  collapseBtn:SetPoint("TOPRIGHT", -5, -5)
+  t.collapseBtn = collapseBtn
+
+  t.lines = {}
+  for i = 1, TRACKER_MAX_LINES do
+    local line = CreateFrame("Button", nil, t)
+    line:SetHeight(TRACKER_LINE_HEIGHT)
+    line:SetPoint("TOPLEFT", 8, -(24 + (i - 1) * TRACKER_LINE_HEIGHT))
+    line:SetPoint("TOPRIGHT", -8, -(24 + (i - 1) * TRACKER_LINE_HEIGHT))
+
+    local left = line:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+    left:SetPoint("LEFT", 0, 0)
+    left:SetPoint("RIGHT", -68, 0)
+    left:SetJustifyH("LEFT")
+    left:SetWordWrap(false)
+    line.left = left
+
+    local right = line:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+    right:SetPoint("RIGHT", 0, 0)
+    right:SetWidth(66)
+    right:SetJustifyH("RIGHT")
+    line.right = right
+
+    line:RegisterForDrag("LeftButton")
+    line:SetScript("OnDragStart", StartTrackerDrag)
+    line:SetScript("OnDragStop", StopTrackerDrag)
+    line:SetScript("OnClick", function()
+      UI:ShowMainFrame("quests")
+    end)
+    line:SetScript("OnEnter", function(selfLine)
+      local d = selfLine.data
+      if not d then
+        return
+      end
+      GameTooltip:SetOwner(selfLine, "ANCHOR_LEFT")
+      if d.isHeader then
+        GameTooltip:SetText(d.title or "Quest", COLORS.gold[1], COLORS.gold[2], COLORS.gold[3])
+        GameTooltip:AddLine("Click to open DualBoxHelper Quests tab", 0.85, 0.85, 0.85)
+      else
+        local peerShort = DBH.state.activePeer and DBH:ShortName(DBH.state.activePeer) or "Partner"
+        GameTooltip:SetText(d.itemName or "Quest Item", 1, 1, 1)
+        GameTooltip:AddLine(string.format("Combined: %d / %d", d.totalOwned or 0, d.totalReq or 0), 0.30, 0.88, 0.48)
+        GameTooltip:AddLine(string.format("You: %d (need %d)", d.myOwned or 0, d.myReq or 0), 0.85, 0.92, 1)
+        if DBH.state.activePeer then
+          GameTooltip:AddLine(string.format("%s: %d (need %d)", peerShort, d.peerOwned or 0, d.peerReq or 0), 0.85, 0.92, 1)
+        end
+        if (d.giveQty or 0) > 0 then
+          GameTooltip:AddLine(string.format("At turn-in: Split %d -> %s", d.giveQty, peerShort), 0.30, 0.88, 0.48)
+        elseif (d.receiveQty or 0) > 0 then
+          GameTooltip:AddLine(string.format("At turn-in: Receive %d <- %s", d.receiveQty, peerShort), 0.96, 0.78, 0.28)
+        end
+      end
+      GameTooltip:Show()
+    end)
+    line:SetScript("OnLeave", function()
+      GameTooltip:Hide()
+    end)
+
+    line:Hide()
+    t.lines[i] = line
+  end
+
+  t:Hide()
+  self.questTracker = t
+end
+
+function UI:RefreshQuestTracker()
+  if not self.questTracker then
+    return
+  end
+  local t = self.questTracker
+  local qPlan = DBH.state.lastQuestPlan
+
+  if not DBH.db or not DBH.db.showQuestTracker or not qPlan or (qPlan.totalQuests or 0) == 0 then
+    t:Hide()
+    return
+  end
+
+  local collapsed = DBH.db.trackerCollapsed and true or false
+  t.collapseBtn.label:SetText(collapsed and "+" or "-")
+
+  if qPlan.readyQuests > 0 then
+    t.title:SetText(string.format("|cff4ce080DBH Quests (%d Ready!)|r", qPlan.readyQuests))
+  else
+    t.title:SetText(string.format("|cff4cc9f0DBH Quest Supply (%d)|r", qPlan.totalQuests))
+  end
+
+  if collapsed then
+    for i = 1, TRACKER_MAX_LINES do
+      t.lines[i]:Hide()
+    end
+    t:SetHeight(26)
+    t:Show()
+    return
+  end
+
+  local rendered = 0
+  for _, q in ipairs(qPlan.quests or {}) do
+    if rendered >= TRACKER_MAX_LINES then
+      break
+    end
+    rendered = rendered + 1
+    local hdrLine = t.lines[rendered]
+    hdrLine.data = { isHeader = true, title = q.title }
+    hdrLine.left:SetText("|cffffd166" .. q.title .. "|r")
+    if q.sharedStatus == "LOCAL_ONLY" then
+      hdrLine.right:SetText("|cffff9944Alt miss|r")
+    elseif q.sharedStatus == "PEER_ONLY" then
+      hdrLine.right:SetText("|cffff9944You miss|r")
+    elseif q.allReady then
+      hdrLine.right:SetText("|cff4ce080READY!|r")
+    else
+      hdrLine.right:SetText(string.format("|cffaab4c4%d/%d|r", q.readyCount or 0, q.totalCount or 0))
+    end
+    hdrLine:Show()
+
+    for _, obj in ipairs(q.objectives or {}) do
+      if rendered >= TRACKER_MAX_LINES then
+        break
+      end
+      rendered = rendered + 1
+      local objLine = t.lines[rendered]
+      objLine.data = obj
+      local nameColor = obj.isReady and "|cff8cf0a8" or "|cffe2e8f0"
+      objLine.left:SetText("  " .. nameColor .. obj.itemName .. "|r")
+      local suffix = ""
+      if (obj.giveQty or 0) > 0 then
+        suffix = string.format(" |cff4ce080->%d|r", obj.giveQty)
+      elseif (obj.receiveQty or 0) > 0 then
+        suffix = string.format(" |cfff5c747<-%d|r", obj.receiveQty)
+      end
+      local countColor = obj.isReady and "|cff4ce080" or "|cffffffff"
+      objLine.right:SetText(string.format("%s%d/%d|r%s", countColor, obj.totalOwned or 0, obj.totalReq or 0, suffix))
+      objLine:Show()
+    end
+  end
+
+  for i = rendered + 1, TRACKER_MAX_LINES do
+    t.lines[i].data = nil
+    t.lines[i]:Hide()
+  end
+
+  t:SetHeight(30 + rendered * TRACKER_LINE_HEIGHT)
+  t:Show()
+end
+
+function UI:ShowMainFrame(tabName)
   if not self.frame then
     self:CreateMainFrame()
+  end
+  if tabName then
+    if tabName == "quests" or tabName == "bank" then
+      self.frame.activeTab = tabName
+    else
+      self.frame.activeTab = "bags"
+    end
+    self.frame.scrollOffset = 0
   end
   self:Refresh()
   self.frame:Show()
@@ -747,6 +1424,7 @@ end
 
 function UI:Initialize()
   self:CreateBadge()
+  self:CreateQuestTracker()
   self:CreateMainFrame()
   self:Refresh()
 end

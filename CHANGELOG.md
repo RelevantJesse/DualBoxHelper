@@ -1,5 +1,33 @@
 # Changelog
 
+## v0.4.2
+- Fixed `BANKFRAME_CLOSED` wiping cached bank item contents to empty on WoW Forever (where `GetContainerNumSlots` still reports bank size while `GetContainerItemInfo` returns `nil` during close).
+- Added a safety guard in `BankSync` that refuses to overwrite a cached bank snapshot if `freeSlots < totalSlots` but 0 items were readable.
+- Fixed trade button falsely displaying `"Staged! Click Trade"` when 0 items were actually placed in the trade window.
+
+## v0.4.1
+- Fixed Bank Sync losing track of withdrawn items after closing the Bank window (optimistic local bank update on Withdraw/Deposit + final live scan on `BANKFRAME_CLOSED`).
+- Locked Bag -> Bank transfer direction so withdrawing items from Bank into Bags never flips trade direction mid-handoff.
+- Floating pill now stays highlighted (`DBH: Trade N bank items!`) after closing the Bank until traded.
+- Clicking **Trade Partner** while your Bank is open automatically closes your Bank first (and warns if your partner's Bank is still open).
+- Prevented summary text overlap in the Bank tab header.
+
+## v0.4.0
+- Added **Bank Sync** (`BankSync.lua`) supporting WoW Forever's Character Bank Tabs (`CharacterBankTab_1..9`) with Classic Bank fallback:
+  - Scans and caches each character's Bank in SavedVariables (`Live` while at bank, `Cached` between visits) and syncs partial stacks live with your dualbox partner.
+  - Detects both **Local Bag -> Bank** partial stack matches and **Cross-Character Bank <-> Bank / Bag <-> Bank** consolidations.
+  - Added a dedicated **Bank** tab in `/dbh` (`/dbh bank`) with one-click **`Deposit Matches`** and **`Withdraw to Trade`** buttons (using `UseContainerItem` to pull only partial stacks, never full stacks!).
+  - Automatically stages withdrawn bank-consolidation items in `DBH: Stage Trade` once you open Trade with your partner.
+
+## v0.3.0
+- Added **Combined Dualbox Quest Supply Tracker** (`QuestSync.lua`) for tradeable item-collection quests (e.g., *Westfall Stew*):
+  - Tracks **uncapped** combined bag totals across both characters (solving WoW's single-character quest-log cap) and alerts with chat + sound the moment all tradeable objectives reach 100% for both characters.
+  - Flags when one character is missing a shared collect quest and automatically excludes soulbound quest drops.
+  - Added both a **Quests** tab inside `/dbh` and an auto-hiding, collapsible **DBH Quest Supply** mini-tracker HUD (`/dbh tracker`).
+  - Added **One-Click Quest Split** (`DBH: Quest Split` on `TradeFrame` and in the Quests tab) using `SplitContainerItem` to automatically split exact turn-in counts straight into the trade window.
+  - Added combined quest progress lines directly to bag item tooltips.
+- Enabled bag stack consolidation for unbound tradeable `Quest`-category items (checking `bindType` instead of blocking all `classID == 12`).
+
 ## v0.2.1
 - Added green right-pointing arrow (`->`) overlay on unbound bag items that are Pawn upgrades for a party member.
 - Added native **Baganator** corner widget support (`Partner Upgrade (DBH)`, auto-placed in top-right) and default Blizzard bag support.

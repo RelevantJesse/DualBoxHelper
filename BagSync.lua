@@ -39,12 +39,12 @@ function BagSync:ScanLocalBags()
         if info and info.itemID and not info.hasLoot then
           local isBound = DBH.API.IsBagSlotBound(bag, slot, info)
           if not isBound then
-            local _, _, _, _, _, _, _, maxStack, _, _, _, classID = DBH.API.GetItemInfo(info.itemID)
+            local _, _, _, _, _, _, _, maxStack, _, _, _, _, _, bindType = DBH.API.GetItemInfo(info.itemID)
             if not maxStack then
               missingItemCache = true
               pendingItemReload[info.itemID] = true
               DBH.API.RequestLoadItemDataByID(info.itemID)
-            elseif maxStack > 1 and classID ~= 12 then
+            elseif maxStack > 1 and bindType ~= 4 and bindType ~= 1 then
               local entry = items[info.itemID]
               if not entry then
                 entry = {
@@ -197,6 +197,12 @@ function BagSync:OnPeerSnapshot(sender, payload)
   end
 
   self:Recompute()
+  if DBH.QuestSync then
+    DBH.QuestSync:Recompute()
+  end
+  if DBH.BankSync then
+    DBH.BankSync:Recompute()
+  end
 end
 
 function BagSync:PruneMissingPeers()
@@ -250,6 +256,12 @@ function BagSync:CycleActivePeer()
   local nextIdx = (currentIdx % #list) + 1
   DBH.state.activePeer = list[nextIdx]
   self:Recompute()
+  if DBH.QuestSync then
+    DBH.QuestSync:Recompute()
+  end
+  if DBH.BankSync then
+    DBH.BankSync:Recompute()
+  end
 end
 
 -- =========================================================================
@@ -465,6 +477,12 @@ function BagSync:Recompute()
   plan.gearUpgradeCount = #gearOut + #gearIn
 
   DBH.state.lastPlan = plan
+
+  if DBH.BankSync and not self._inBankSync then
+    self._inBankSync = true
+    DBH.BankSync:Recompute()
+    self._inBankSync = nil
+  end
 
   if DBH.UI then
     DBH.UI:Refresh()

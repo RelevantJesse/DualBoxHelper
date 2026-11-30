@@ -285,20 +285,48 @@ function BagOverlay:AddTooltipLines(tooltip, tooltipData)
     return
   end
 
-  local matches = self:IsBagSlotPartnerUpgrade(bag, slot)
-  if not matches or #matches == 0 then
+  local info = DBH.API.GetContainerItemInfo(bag, slot)
+  if not info or not info.hyperlink or DBH.API.IsBagSlotBound(bag, slot, info) then
+    return
+  end
+
+  local gearMatches = self:GetPartnerUpgradesForItem(info.hyperlink, false)
+  local itemName = DBH.API.GetItemInfo(info.hyperlink)
+  local questMatches = (itemName and DBH.QuestSync) and DBH.QuestSync:GetQuestInfoForItemName(itemName) or nil
+
+  if (not gearMatches or #gearMatches == 0) and (not questMatches or #questMatches == 0) then
     return
   end
 
   tooltip.__dbhBusy = true
   pcall(function()
     tooltip:AddLine(" ")
-    for _, m in ipairs(matches) do
-      local pctText = DBH.GearSync and DBH.GearSync:FormatPct(m.pctInt) or "UPG"
-      tooltip:AddLine(
-        string.format("DualBoxHelper: -> %s (%s, %s)", m.peerName, pctText, m.scaleName),
-        0.25, 0.92, 0.78, true
-      )
+    if gearMatches and #gearMatches > 0 then
+      for _, m in ipairs(gearMatches) do
+        local pctText = DBH.GearSync and DBH.GearSync:FormatPct(m.pctInt) or "UPG"
+        tooltip:AddLine(
+          string.format("DualBoxHelper: -> %s (%s, %s)", m.peerName, pctText, m.scaleName),
+          0.25, 0.92, 0.78, true
+        )
+      end
+    end
+    if questMatches and #questMatches > 0 then
+      local peerShort = DBH.state.activePeer and DBH:ShortName(DBH.state.activePeer) or "Partner"
+      for _, q in ipairs(questMatches) do
+        local status = q.isReady and "Ready for both!" or string.format("%d more needed", q.remaining or 0)
+        local r, g, b = q.isReady and 0.30 or 0.96, q.isReady and 0.88 or 0.80, q.isReady and 0.48 or 0.30
+        if DBH.state.activePeer then
+          tooltip:AddLine(
+            string.format("DualBoxHelper (%s): %d/%d combined (You: %d, %s: %d — %s)", q.title, q.totalOwned, q.totalReq, q.myOwned, peerShort, q.peerOwned, status),
+            r, g, b, true
+          )
+        else
+          tooltip:AddLine(
+            string.format("DualBoxHelper (%s): %d/%d in bags", q.title, q.myOwned, q.myReq),
+            r, g, b, true
+          )
+        end
+      end
     end
   end)
   tooltip.__dbhBusy = nil

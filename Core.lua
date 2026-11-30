@@ -1,7 +1,7 @@
 local ADDON_NAME, DBH = ...
 
 DBH.name = ADDON_NAME
-DBH.version = "0.2.1"
+DBH.version = "0.4.2"
 DBH.prefix = "DBH1"
 
 DBH.defaults = {
@@ -13,8 +13,12 @@ DBH.defaults = {
   showBadge = true,
   showBadgeOnlyWithSavings = false,
   autoShowOnSavings = false,
+  showQuestTracker = true,   -- auto-hiding mini-tracker for tradeable collect quests
+  trackerCollapsed = false,
+  bankCache = {},            -- [charName] = cached bank snapshot
   badgePos = { point = "TOP", relativePoint = "TOP", x = 0, y = -90 },
   windowPos = { point = "CENTER", relativePoint = "CENTER", x = 0, y = 40 },
+  trackerPos = { point = "RIGHT", relativePoint = "RIGHT", x = -40, y = 80 },
 }
 
 DBH.state = {
@@ -22,10 +26,17 @@ DBH.state = {
   peers = {},                 -- [normalizedName] = snapshot
   activePeer = nil,           -- normalizedName currently selected
   lastPlan = nil,
+  bankOpen = false,
+  localBank = nil,            -- local bank snapshot (live or cached)
+  peerBanks = {},             -- [peerKey] = peer bank snapshot
+  lastBankPlan = nil,         -- unified bank consolidation plan
   localGear = {},             -- array of local tradeable BoE gear
   peerGear = {},              -- [peerKey] = { name, guid, gear = {...}, updatedAt }
   outgoingGearUpgrades = {},  -- [peerKey] = array of items in OUR bags that upgrade peer
   incomingGearUpgrades = {},  -- [peerKey] = array of items in PEER bags that upgrade us
+  localQuests = nil,          -- local quest collect snapshot
+  peerQuests = {},            -- [peerKey] = peer quest collect snapshot
+  lastQuestPlan = nil,        -- combined dualbox quest plan
   mockEnabled = false,
   mockPeerName = "TwinBox-Demo",
   tradePartner = nil,         -- normalizedName of current trade target
@@ -92,6 +103,24 @@ function DBH.API.PickupContainerItem(bag, slot)
   end
   if PickupContainerItem then
     return PickupContainerItem(bag, slot)
+  end
+end
+
+function DBH.API.SplitContainerItem(bag, slot, amount)
+  if C_Container and C_Container.SplitContainerItem then
+    return C_Container.SplitContainerItem(bag, slot, amount)
+  end
+  if SplitContainerItem then
+    return SplitContainerItem(bag, slot, amount)
+  end
+end
+
+function DBH.API.UseContainerItem(bag, slot)
+  if C_Container and C_Container.UseContainerItem then
+    return C_Container.UseContainerItem(bag, slot)
+  end
+  if UseContainerItem then
+    return UseContainerItem(bag, slot)
   end
 end
 
@@ -336,6 +365,9 @@ function DBH:SetDirectionPolicy(mode, keeperName, broadcast)
   if self.BagSync and self.BagSync.Recompute then
     self.BagSync:Recompute()
   end
+  if self.BankSync and self.BankSync.Recompute then
+    self.BankSync:Recompute()
+  end
 end
 
 -- =========================================================================
@@ -345,7 +377,10 @@ end
 local function PrintHelp()
   DBH:Print("Commands:")
   DBH:Print("  /dbh - Toggle the DualBoxHelper window")
-  DBH:Print("  /dbh sync - Force bag & gear sync with partner")
+  DBH:Print("  /dbh sync - Force bag, bank, gear & quest sync with partner")
+  DBH:Print("  /dbh bank - Open the Bank Sync tab")
+  DBH:Print("  /dbh quests - Open the combined Quests tab")
+  DBH:Print("  /dbh tracker - Toggle the floating quest supply mini-tracker")
   DBH:Print("  /dbh mode balance | oneway | me | partner - Set stack direction rule")
   DBH:Print("  /dbh pawn - Toggle Pawn gear upgrade recommendations (requires Pawn)")
   DBH:Print("  /dbh partner <Name> - Set optional whisper partner when ungrouped (/dbh partner clear)")
@@ -364,14 +399,34 @@ SlashCmdList["DUALBOXHELPER"] = function(msg)
     if DBH.UI then
       DBH.UI:ToggleMainFrame()
     end
+  elseif cmd == "bank" then
+    if DBH.UI then
+      DBH.UI:ShowMainFrame("bank")
+    end
+  elseif cmd == "quests" or cmd == "quest" then
+    if DBH.UI then
+      DBH.UI:ShowMainFrame("quests")
+    end
+  elseif cmd == "tracker" then
+    DBH.db.showQuestTracker = not DBH.db.showQuestTracker
+    if DBH.UI then
+      DBH.UI:RefreshQuestTracker()
+    end
+    DBH:Print("Quest supply mini-tracker " .. (DBH.db.showQuestTracker and "enabled (auto-shows when on collect quests)." or "hidden."))
   elseif cmd == "sync" then
     if DBH.BagSync then
       DBH.BagSync:ScanAndSync(true)
     end
+    if DBH.BankSync then
+      DBH.BankSync:ScanAndSync(true)
+    end
     if DBH.GearSync then
       DBH.GearSync:ScanAndSync(true)
     end
-    DBH:Print("Requested bag & gear sync with partner.")
+    if DBH.QuestSync then
+      DBH.QuestSync:ScanAndSync(true)
+    end
+    DBH:Print("Requested bag, bank, gear & quest sync with partner.")
   elseif cmd == "pawn" then
     DBH.db.pawnEnabled = not DBH.db.pawnEnabled
     local pawnLoaded = DBH.GearSync and DBH.GearSync:IsPawnActive()
@@ -461,8 +516,14 @@ bootFrame:SetScript("OnEvent", function(_, event, arg1)
     if DBH.BagSync then
       DBH.BagSync:Initialize()
     end
+    if DBH.BankSync then
+      DBH.BankSync:Initialize()
+    end
     if DBH.GearSync then
       DBH.GearSync:Initialize()
+    end
+    if DBH.QuestSync then
+      DBH.QuestSync:Initialize()
     end
     if DBH.BagOverlay then
       DBH.BagOverlay:Initialize()

@@ -113,6 +113,20 @@ function Comm:BroadcastGearUpgrades(serialized, explicitTarget)
   self:SendRaw("U|" .. serialized, explicitTarget)
 end
 
+function Comm:BroadcastQuests(serialized, explicitTarget)
+  if not serialized then
+    return
+  end
+  self:SendRaw("Q|" .. serialized, explicitTarget)
+end
+
+function Comm:BroadcastBankSnapshot(serialized, explicitTarget)
+  if not serialized then
+    return
+  end
+  self:SendRaw("B|" .. serialized, explicitTarget)
+end
+
 function Comm:HandleMessage(sender, payload)
   local msgType, rest = payload:match("^([^|]+)|?(.*)$")
   if not msgType then
@@ -124,21 +138,35 @@ function Comm:HandleMessage(sender, payload)
     if DBH:IsSelf(sender, senderGUID) then
       return
     end
-    -- Partner said hello: reply with our bag snapshot & tradeable gear list.
+    -- Partner said hello: reply with our bag, bank, tradeable gear & quest snapshots.
     local useWhisper = (GetGroupChannel() == nil)
     if DBH.BagSync then
       local snap = DBH.BagSync:ScanLocalBags()
       local serialized = DBH.BagSync:SerializeSnapshot(snap)
       self:BroadcastSnapshot(serialized, useWhisper and sender or nil)
     end
+    if DBH.BankSync then
+      local bSnap = DBH.BankSync:ScanLocalBank()
+      local serializedBank = DBH.BankSync:SerializeBankSnapshot(bSnap)
+      self:BroadcastBankSnapshot(serializedBank, useWhisper and sender or nil)
+    end
     if DBH.GearSync and DBH.db and DBH.db.pawnEnabled then
       local gear = DBH.GearSync:ScanLocalTradeableGear()
       local serializedGear = DBH.GearSync:SerializeLocalGear(gear)
       self:BroadcastGearList(serializedGear, useWhisper and sender or nil)
     end
+    if DBH.QuestSync then
+      local qSnap = DBH.QuestSync:ScanLocalQuests()
+      local serializedQuests = DBH.QuestSync:SerializeQuestSnapshot(qSnap)
+      self:BroadcastQuests(serializedQuests, useWhisper and sender or nil)
+    end
   elseif msgType == "S" then
     if DBH.BagSync then
       DBH.BagSync:OnPeerSnapshot(sender, rest)
+    end
+  elseif msgType == "B" then
+    if DBH.BankSync then
+      DBH.BankSync:OnPeerBankSnapshot(sender, rest)
     end
   elseif msgType == "G" then
     if DBH.GearSync then
@@ -147,6 +175,10 @@ function Comm:HandleMessage(sender, payload)
   elseif msgType == "U" then
     if DBH.GearSync then
       DBH.GearSync:OnPeerUpgradeRequests(sender, rest)
+    end
+  elseif msgType == "Q" then
+    if DBH.QuestSync then
+      DBH.QuestSync:OnPeerQuests(sender, rest)
     end
   elseif msgType == "P" then
     local mode, keeper, senderGUID = rest:match("^([^|]*)|([^|]*)|?(.*)$")
@@ -222,8 +254,14 @@ function Comm:Initialize()
           if DBH.BagSync then
             DBH.BagSync:ScanAndSync(true)
           end
+          if DBH.BankSync then
+            DBH.BankSync:ScanAndSync(true)
+          end
           if DBH.GearSync then
             DBH.GearSync:ScanAndSync(true)
+          end
+          if DBH.QuestSync then
+            DBH.QuestSync:ScanAndSync(true)
           end
         end)
       end

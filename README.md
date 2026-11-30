@@ -14,12 +14,23 @@ A lightweight, 100% ToS-compliant World of Warcraft Forever (`16001`) addon buil
   - **One-Way** — funnels all partial stacks in one direction for fewer clicks.
   - **Keep on Me** / **Keep Partner** — always routes consolidatable stacks to your chosen mule/main.
 
-### 2. Live Pawn Gear Upgrade Sharing (Optional `Pawn` Integration)
+### 2. Cross-Character Bank Sync & One-Click Withdraw/Deposit
+- Scans WoW Forever's Character Bank Tabs (`CharacterBankTab_1..9`, plus Classic fallback) and caches each character's bank in SavedVariables so you can inspect bank overlap even when away from town.
+- Detects both **Local Bag -> Bank** matching stacks and **Cross-Character Bank <-> Bank / Bag <-> Bank** consolidations in the **`Bank`** tab (`/dbh bank`).
+- **3-Click Bank Cleanup:** Click **`Withdraw to Trade`** to pull exact outgoing partial stacks from your Bank into your Bags -> open Trade & click **`DBH: Stage Trade`** -> partner clicks **`Deposit Matches`** to merge straight into their Bank!
+
+### 3. Live Pawn Gear Upgrade Sharing (Optional `Pawn` Integration)
 - When **Pawn** is active, both characters scan unbound weapons and armor in their bags and evaluate them live using the **receiving character's own Pawn scales, equipped gear, class/armor proficiencies, and level** (preserving random suffixes like *"of the Owl"* / *"of the Bear"*).
 - Never suggests trading away an item that is an equal or larger upgrade for the character currently holding it, and deduplicates per slot so only the best upgrade per equipment slot is recommended.
 - **In-Bag Right-Arrow Overlay:** Displays a crisp green right-pointing arrow (`->`) in the top-right corner of unbound bag items that are upgrades for your party member — supports **Baganator** (via native `RegisterCornerWidget`) and **default Blizzard bags**, plus adds a tooltip line showing who the upgrade is for, the `%` gain, and the Pawn scale.
 
-### 3. One-Click Trade Staging
+### 3. Combined Tradeable Quest Supply & Turn-In Split
+- Tracks **uncapped** combined bag counts across both characters for tradeable item-collection quests (like *Westfall Stew*, *Goretusk Liver Pie*, or *Green Hills of Stranglethorn*), solving WoW's per-character objective cap (`3/3`) that hides surplus items in Questie/RestedXP.
+- Displays live combined progress (`6/6`) in both a **Quests** tab inside `/dbh` and a compact, auto-hiding **DBH Quest Supply** mini-tracker HUD, plus adds combined totals directly to bag item tooltips.
+- Alerts you the moment combined totals hit 100% for both characters, flags when a partner is missing the quest, and excludes soulbound quest drops automatically.
+- **One-Click Quest Split at Turn-In:** Keep everything stacked on one character while farming to save bag slots, then click **`DBH: Quest Split`** when trading at the quest giver to automatically split exact needed counts straight into the trade window.
+
+### 4. One-Click Trade Staging
 - Docks a **`DBH: Stage N Items`** button right above Blizzard's Trade window (and inside `/dbh`).
 - One click loads up to 6 recommended partial stacks and Pawn gear upgrades directly into empty trade slots without ever touching full stacks.
 - You still click **Trade** manually in compliance with Blizzard's protected trade API.
@@ -29,7 +40,10 @@ A lightweight, 100% ToS-compliant World of Warcraft Forever (`16001`) addon buil
 | Command | Action |
 | --- | --- |
 | `/dbh` | Toggle the DualBoxHelper window |
-| `/dbh sync` | Force a bag & gear sync with your partner |
+| `/dbh bank` | Open the Bank Sync tab |
+| `/dbh quests` | Open the combined Quests tab |
+| `/dbh tracker` | Toggle the auto-hiding quest supply mini-tracker HUD |
+| `/dbh sync` | Force a bag, bank, gear & quest sync with your partner |
 | `/dbh mode balance \| oneway \| me \| partner` | Switch stack-direction rule |
 | `/dbh pawn` | Toggle Pawn gear upgrade recommendations |
 | `/dbh partner <Name>` | Set optional whisper partner when ungrouped (`/dbh partner clear` to reset) |

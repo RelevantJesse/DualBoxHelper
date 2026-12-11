@@ -127,6 +127,13 @@ function Comm:BroadcastBankSnapshot(serialized, explicitTarget)
   self:SendRaw("B|" .. serialized, explicitTarget)
 end
 
+function Comm:BroadcastProfessions(serialized, explicitTarget)
+  if not serialized then
+    return
+  end
+  self:SendRaw("R|" .. serialized, explicitTarget)
+end
+
 function Comm:HandleMessage(sender, payload)
   local msgType, rest = payload:match("^([^|]+)|?(.*)$")
   if not msgType then
@@ -138,8 +145,13 @@ function Comm:HandleMessage(sender, payload)
     if DBH:IsSelf(sender, senderGUID) then
       return
     end
-    -- Partner said hello: reply with our bag, bank, tradeable gear & quest snapshots.
+    -- Partner said hello: reply with our professions, bag, bank, tradeable gear & quest snapshots.
     local useWhisper = (GetGroupChannel() == nil)
+    if DBH.ProfSync then
+      local pSnap = DBH.ProfSync:ScanLocalProfessions()
+      local serializedProfs = DBH.ProfSync:SerializeProfessions(pSnap)
+      self:BroadcastProfessions(serializedProfs, useWhisper and sender or nil)
+    end
     if DBH.BagSync then
       local snap = DBH.BagSync:ScanLocalBags()
       local serialized = DBH.BagSync:SerializeSnapshot(snap)
@@ -159,6 +171,10 @@ function Comm:HandleMessage(sender, payload)
       local qSnap = DBH.QuestSync:ScanLocalQuests()
       local serializedQuests = DBH.QuestSync:SerializeQuestSnapshot(qSnap)
       self:BroadcastQuests(serializedQuests, useWhisper and sender or nil)
+    end
+  elseif msgType == "R" then
+    if DBH.ProfSync then
+      DBH.ProfSync:OnPeerProfessions(sender, rest)
     end
   elseif msgType == "S" then
     if DBH.BagSync then
@@ -251,6 +267,9 @@ function Comm:Initialize()
       end
       if C_Timer and C_Timer.After then
         C_Timer.After(0.6, function()
+          if DBH.ProfSync then
+            DBH.ProfSync:ScanAndSync(true)
+          end
           if DBH.BagSync then
             DBH.BagSync:ScanAndSync(true)
           end

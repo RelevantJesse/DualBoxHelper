@@ -26,8 +26,9 @@ function TradeHelper:GetFilledTradeSlotCount()
   return filled
 end
 
--- Find the best local bag slot(s) for staging a partial stack of itemID (never picks a full stack!)
-local function FindPartialBagSlots(itemID, targetQty, maxStack, usedSlots)
+-- Find the best local bag slot(s) for staging a stack of itemID.
+-- By default (allowFullStack == false), NEVER picks a full stack!
+local function FindPartialBagSlots(itemID, targetQty, maxStack, usedSlots, allowFullStack)
   local snap = DBH.BagSync and DBH.BagSync:ScanLocalBags()
   if not snap or not snap.items[itemID] then
     return {}
@@ -36,7 +37,7 @@ local function FindPartialBagSlots(itemID, targetQty, maxStack, usedSlots)
   local candidates = {}
   for _, s in ipairs(snap.items[itemID].slots) do
     local key = s.bag .. ":" .. s.slot
-    if not s.isLocked and not usedSlots[key] and s.count < maxStack then
+    if not s.isLocked and not usedSlots[key] and (allowFullStack or s.count < maxStack) then
       table.insert(candidates, s)
     end
   end
@@ -136,6 +137,16 @@ function TradeHelper:GetOutgoingForActiveTrade()
     end
   end
 
+  -- Also include proactive profession mat handoffs (e.g., Copper Ore -> Blacksmith)
+  if plan and plan.peerName and plan.peerName:lower() == peerKey:lower() then
+    for _, rec in ipairs(plan.profOutgoing or {}) do
+      if not seenStackIDs[rec.itemID] then
+        table.insert(stackOutgoing, rec)
+        seenStackIDs[rec.itemID] = true
+      end
+    end
+  end
+
   local gearOutgoing = {}
   if DBH.GearSync then
     gearOutgoing = select(1, DBH.GearSync:GetGearTransfersForPeer(peerKey)) or {}
@@ -221,7 +232,7 @@ function TradeHelper:StageRecommendedItems()
     if emptyIdx > #emptySlots then
       break
     end
-    local bagSlots = FindPartialBagSlots(rec.itemID, rec.qty, rec.maxStack, usedBagSlots)
+    local bagSlots = FindPartialBagSlots(rec.itemID, rec.qty, rec.maxStack, usedBagSlots, rec.allowFullStack)
     for _, s in ipairs(bagSlots) do
       if emptyIdx > #emptySlots then
         break
@@ -380,7 +391,7 @@ function TradeHelper:GetUnstagedOutgoingCount()
   local unstaged = 0
 
   for _, rec in ipairs(stackOutgoing) do
-    local bagSlots = FindPartialBagSlots(rec.itemID, rec.qty, rec.maxStack, used)
+    local bagSlots = FindPartialBagSlots(rec.itemID, rec.qty, rec.maxStack, used, rec.allowFullStack)
     if #bagSlots > 0 then
       for _, s in ipairs(bagSlots) do
         used[s.bag .. ":" .. s.slot] = true

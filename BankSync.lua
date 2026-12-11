@@ -505,6 +505,7 @@ function BankSync:ComputeBankPlan(localBags, localBank, peerBags, peerBank)
 
   for _, c in ipairs(candidates) do
     local fromA = true
+    local routedProfID = nil
     local aOnlyBags = (c.itemA.bankCount == 0 and c.itemA.bagCount > 0)
     local bOnlyBags = (c.itemB.bankCount == 0 and c.itemB.bagCount > 0)
 
@@ -523,19 +524,31 @@ function BankSync:ComputeBankPlan(localBags, localBank, peerBags, peerBank)
     elseif bOnlyBags and not aOnlyBags then
       -- Item is already in B's bags and in A's bank: always send B -> A!
       fromA = false
-    elseif mode == "oneway" then
-      fromA = oneWayFromA
     else
-      if simFreeA < simFreeB then
-        fromA = true
-      elseif simFreeB < simFreeA then
+      local profWinner, profID = nil, nil
+      if DBH.ProfSync then
+        profWinner, profID = DBH.ProfSync:GetPreferredOwner(c.itemID, charA.name, charB.name)
+      end
+      if profWinner == "A" then
         fromA = false
-      elseif c.remA < c.remB then
+        routedProfID = profID
+      elseif profWinner == "B" then
         fromA = true
-      elseif c.remB < c.remA then
-        fromA = false
+        routedProfID = profID
+      elseif mode == "oneway" then
+        fromA = oneWayFromA
       else
-        fromA = true
+        if simFreeA < simFreeB then
+          fromA = true
+        elseif simFreeB < simFreeA then
+          fromA = false
+        elseif c.remA < c.remB then
+          fromA = true
+        elseif c.remB < c.remA then
+          fromA = false
+        else
+          fromA = true
+        end
       end
     end
 
@@ -571,6 +584,9 @@ function BankSync:ComputeBankPlan(localBags, localBank, peerBags, peerBank)
       needsWithdraw = needsWithdraw,
       inBagsReady = inBagsReady,
       slotsSaved = 1,
+      profID = routedProfID,
+      profShort = routedProfID and DBH.ProfSync:GetShortLabel(routedProfID) or nil,
+      profFull = routedProfID and DBH.ProfSync:GetFullName(routedProfID) or nil,
     }
 
     plan.crossSlotsSaved = plan.crossSlotsSaved + 1

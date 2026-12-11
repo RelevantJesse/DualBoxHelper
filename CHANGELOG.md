@@ -1,5 +1,15 @@
 # Changelog
 
+## v0.5.1
+- Added **Quest Mob Hover Tooltips** for tradeable (non-soulbound) quest items: hovering a quest mob now appends a `DualBoxHelper (Combined):` section showing live combined bag totals across both characters (e.g., `Goretusk Snout   6/6 (You:4 Alt:2 — Ready!)`).
+- Integrates directly with Questie's NPC lookup (`QuestieTooltips.lookupByKey["m_<npcId>"]`) with a tooltip-line fallback and Forever secret-value safety guards, strictly excluding soulbound quest drops even before the first drop.
+
+## v0.5.0
+- Added **Smart Profession Routing** (`ProfSync.lua`) with automatic zero-config profession detection (`GetProfessions` / `GetSkillLineInfo`) synced live across both characters:
+  - Automatically routes shared stack consolidations (in both **Bags** and **Bank**) to the matching crafter — **Cloth -> Tailor**, **Ore/Bars/Stone -> Blacksmith/Engineer/JC/Miner**, **Leather/Hides -> Leatherworker/Skinner**, **Herbs -> Alchemist/Inscription/Herbalist**, **Dusts/Essences -> Enchanter**, **Parts/Explosives -> Engineer**, **Gems -> JC/BS/Eng**, **Meat -> Cook** (when exclusive to one character).
+  - Proactively suggests handing off crafting materials (`MAT ->` / `<- MAT`) even when the crafter currently holds 0 in their bags, while automatically skipping items needed for your active quests.
+  - Added a **`Smart Profs`** toggle button (hover to inspect both characters' detected professions) and `/dbh profs [on|off|mats]`.
+
 ## v0.4.2
 - Fixed `BANKFRAME_CLOSED` wiping cached bank item contents to empty on WoW Forever (where `GetContainerNumSlots` still reports bank size while `GetContainerItemInfo` returns `nil` during close).
 - Added a safety guard in `BankSync` that refuses to overwrite a cached bank snapshot if `freeSlots < totalSlots` but 0 items were readable.

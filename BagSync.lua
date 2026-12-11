@@ -110,7 +110,8 @@ function BagSync:SerializeSnapshot(snap)
     -- can never save a bag slot by merging with a partner!
     local rem = entry.count % entry.maxStack
     local minSlots = math.ceil(entry.count / entry.maxStack)
-    if rem > 0 or entry.slotCount > minSlots then
+    local isProfMat = DBH.ProfSync and DBH.ProfSync:GetProfessionTiersForItem(itemID) ~= nil
+    if rem > 0 or entry.slotCount > minSlots or isProfMat then
       table.insert(itemParts, string.format("%d:%d:%d:%d", itemID, entry.count, entry.maxStack, entry.slotCount))
     end
   end
@@ -378,6 +379,7 @@ function BagSync:ComputeConsolidationPlan(localSnap, peerSnap)
 
   for _, c in ipairs(candidates) do
     local fromA = true
+    local routedProfID = nil
 
     if mode == "keeper" and keeperLower then
       if charA.name:lower() == keeperLower then
@@ -388,23 +390,36 @@ function BagSync:ComputeConsolidationPlan(localSnap, peerSnap)
         -- Keeper is neither of these two chars; fallback to balance
         fromA = (simFreeA <= simFreeB)
       end
-    elseif mode == "oneway" then
-      fromA = oneWayFromA
     else
-      -- "balance": giver gains +1 free slot, receiver changes by 0.
-      -- So whoever currently has FEWER free slots gives their partial stack!
-      if simFreeA < simFreeB then
-        fromA = true
-      elseif simFreeB < simFreeA then
-        fromA = false
+      -- Smart profession routing: send Cloth->Tailor, Ore/Stone->BS/Eng/Miner, Leather->LW, Herbs->Alch, etc.
+      local profWinner, profID = nil, nil
+      if DBH.ProfSync then
+        profWinner, profID = DBH.ProfSync:GetPreferredOwner(c.itemID, charA.name, charB.name)
+      end
+      if profWinner == "A" then
+        fromA = false -- B gives to A (the crafter)
+        routedProfID = profID
+      elseif profWinner == "B" then
+        fromA = true  -- A gives to B (the crafter)
+        routedProfID = profID
+      elseif mode == "oneway" then
+        fromA = oneWayFromA
       else
-        -- Free slots equal: move the smaller partial stack (deterministic tie -> A gives)
-        if c.remA < c.remB then
+        -- "balance": giver gains +1 free slot, receiver changes by 0.
+        -- So whoever currently has FEWER free slots gives their partial stack!
+        if simFreeA < simFreeB then
           fromA = true
-        elseif c.remB < c.remA then
+        elseif simFreeB < simFreeA then
           fromA = false
         else
-          fromA = true
+          -- Free slots equal: move the smaller partial stack (deterministic tie -> A gives)
+          if c.remA < c.remB then
+            fromA = true
+          elseif c.remB < c.remA then
+            fromA = false
+          else
+            fromA = true
+          end
         end
       end
     end
@@ -431,6 +446,9 @@ function BagSync:ComputeConsolidationPlan(localSnap, peerSnap)
       receiverExisting = recvExisting,
       mergedQty = transferQty + recvExisting,
       slotsSaved = 1,
+      profID = routedProfID,
+      profShort = routedProfID and DBH.ProfSync:GetShortLabel(routedProfID) or nil,
+      profFull = routedProfID and DBH.ProfSync:GetFullName(routedProfID) or nil,
     }
 
     plan.crossSlotsSaved = plan.crossSlotsSaved + 1
@@ -475,6 +493,19 @@ function BagSync:Recompute()
   plan.gearOutgoing = gearOut
   plan.gearIncoming = gearIn
   plan.gearUpgradeCount = #gearOut + #gearIn
+
+  -- Attach proactive profession mat handoffs (e.g., send Copper Ore to Blacksmith even when BS holds 0)
+  local profOut, profIn = {}, {}
+  if DBH.ProfSync and peerSnap then
+    local plannedIDs = {}
+    for _, rec in ipairs(plan.allTransfers or {}) do
+      plannedIDs[rec.itemID] = true
+    end
+    profOut, profIn = DBH.ProfSync:ComputeProactiveMatTransfers(localSnap, peerSnap, plannedIDs)
+  end
+  plan.profOutgoing = profOut
+  plan.profIncoming = profIn
+  plan.profMatCount = #profOut + #profIn
 
   DBH.state.lastPlan = plan
 

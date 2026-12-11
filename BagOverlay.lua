@@ -332,6 +332,211 @@ function BagOverlay:AddTooltipLines(tooltip, tooltipData)
   tooltip.__dbhBusy = nil
 end
 
+-- =========================================================================
+-- Mob Tooltip Combined Quest Totals (Non-Soulbound Quest Items Only)
+-- =========================================================================
+
+local function IsSecret(value)
+  return issecretvalue and issecretvalue(value)
+end
+
+local function StripColorCodes(text)
+  if not text or IsSecret(text) then
+    return ""
+  end
+  text = tostring(text)
+  text = text:gsub("|c%x%x%x%x%x%x%x%x", "")
+  text = text:gsub("|cn[^:]+:", "")
+  text = text:gsub("|r", "")
+  text = text:gsub("|T.-|t", "")
+  return text
+end
+
+local function IsQuestObjectiveTradeable(obj, fallbackItemID)
+  if not obj then
+    return false
+  end
+  if obj.confirmedTradeable then
+    return true
+  end
+  local checkID = (obj.itemID and obj.itemID > 0) and obj.itemID or fallbackItemID
+  local lookup = checkID or obj.itemName
+  if lookup then
+    local _, _, _, _, _, _, _, _, _, _, _, _, _, bindType = DBH.API.GetItemInfo(lookup)
+    if bindType ~= nil then
+      -- 0 = None, 2 = BoE, 3 = BoU are tradeable; 1 = BoP and 4 = Quest-bound are soulbound
+      return bindType ~= 1 and bindType ~= 4
+    elseif type(checkID) == "number" and checkID > 0 then
+      DBH.API.RequestLoadItemDataByID(checkID)
+    end
+  end
+  return false
+end
+
+local function GetQuestieTooltipsModule()
+  if not QuestieLoader or type(QuestieLoader.ImportModule) ~= "function" then
+    return nil
+  end
+  local ok, mod = pcall(QuestieLoader.ImportModule, QuestieLoader, "QuestieTooltips")
+  if ok and type(mod) == "table" and type(mod.lookupByKey) == "table" then
+    return mod
+  end
+  return nil
+end
+
+local function CollectMobTradeableQuestMatches(tooltip, unitToken)
+  local qPlan = DBH.state.lastQuestPlan
+  if not qPlan or not qPlan.quests or #qPlan.quests == 0 then
+    return nil
+  end
+
+  -- Build fast lookup by questID -> objectives
+  local byQuestID = {}
+  for _, q in ipairs(qPlan.quests) do
+    byQuestID[q.questID] = q
+  end
+
+  local matches = {}
+  local seenKey = {}
+
+  local function AddMatch(obj, fallbackItemID)
+    if not obj or not IsQuestObjectiveTradeable(obj, fallbackItemID) then
+      return
+    end
+    local dedupe = tostring(obj.questID) .. ":" .. (obj.key or "")
+    if not seenKey[dedupe] then
+      seenKey[dedupe] = true
+      table.insert(matches, obj)
+    end
+  end
+
+  -- 1. Exact Questie NPC lookup via UnitGUID -> "m_<npcId>"
+  local guid = unitToken and UnitGUID(unitToken)
+  if (not guid or IsSecret(guid)) and UnitGUID then
+    guid = UnitGUID("mouseover")
+  end
+  if guid and not IsSecret(guid) and type(guid) == "string" then
+    local unitType, _, _, _, _, npcId = strsplit("-", guid)
+    if (unitType == "Creature" or unitType == "Vehicle") and npcId and npcId ~= "" then
+      local qTooltips = GetQuestieTooltipsModule()
+      local entries = qTooltips and qTooltips.lookupByKey and qTooltips.lookupByKey["m_" .. npcId]
+      if type(entries) == "table" then
+        for _, rec in pairs(entries) do
+          local qid = rec and rec.questId
+          local objective = rec and rec.objective
+          local q = qid and byQuestID[qid]
+          if q and objective and objective.Type == "item" then
+            local objDescLower = (type(objective.Description) == "string") and objective.Description:lower() or nil
+            local objItemId = tonumber(objective.Id)
+            for _, myObj in ipairs(q.objectives or {}) do
+              local idMatch = objItemId and (myObj.itemID or 0) > 0 and myObj.itemID == objItemId
+              local nameMatch = objDescLower and myObj.key and (objDescLower == myObj.key or objDescLower:find(myObj.key, 1, true) ~= nil)
+              if idMatch or nameMatch then
+                AddMatch(myObj, objItemId)
+              end
+            end
+          end
+        end
+      end
+    end
+  end
+
+  -- 2. Fallback: match already-rendered quest tooltip lines (works with Questie or Blizzard native tooltips)
+  if #matches == 0 and qPlan.byItemName and tooltip and tooltip.NumLines and tooltip.GetName then
+    local ttName = tooltip:GetName()
+    if ttName then
+      local numLines = tooltip:NumLines() or 0
+      for i = 2, numLines do
+        local leftFS = _G[ttName .. "TextLeft" .. i]
+        local raw = leftFS and leftFS.GetText and leftFS:GetText()
+        if raw and not IsSecret(raw) then
+          local cleanLower = StripColorCodes(raw):lower()
+          if cleanLower ~= "" and not cleanLower:find("dualboxhelper", 1, true) then
+            for itemKey, objList in pairs(qPlan.byItemName) do
+              if #itemKey >= 3 and cleanLower:find(itemKey, 1, true) then
+                for _, obj in ipairs(objList) do
+                  AddMatch(obj, nil)
+                end
+              end
+            end
+          end
+        end
+      end
+    end
+  end
+
+  if #matches == 0 then
+    return nil
+  end
+  return matches
+end
+
+function BagOverlay:AddUnitTooltipLines(tooltip)
+  if not tooltip or tooltip ~= GameTooltip or tooltip.__dbhUnitBusy then
+    return
+  end
+  if tooltip.IsForbidden and tooltip:IsForbidden() then
+    return
+  end
+  if not DBH.state.activePeer then
+    return
+  end
+
+  local name, unitToken = tooltip:GetUnit()
+  if IsSecret(name) or IsSecret(unitToken) or not unitToken then
+    return
+  end
+
+  -- Prevent duplicate lines if multiple tooltip hooks fire for the same hover
+  local ttName = tooltip:GetName()
+  if ttName then
+    local numLines = tooltip:NumLines() or 0
+    for i = 1, numLines do
+      local fs = _G[ttName .. "TextLeft" .. i]
+      local txt = fs and fs.GetText and fs:GetText()
+      if txt and not IsSecret(txt) and tostring(txt):find("DualBoxHelper %(Combined%)", 1) then
+        return
+      end
+    end
+  end
+
+  local matches = CollectMobTradeableQuestMatches(tooltip, unitToken)
+  if not matches or #matches == 0 then
+    return
+  end
+
+  local peerShort = DBH:ShortName(DBH.state.activePeer)
+  local meShort = DBH:ShortName(DBH:GetPlayerFullName())
+  local pFirst, pRest = peerShort:match("^(%S+)%s+(.+)$")
+  local mFirst = meShort:match("^(%S+)")
+  if pFirst and pRest and mFirst and pFirst:lower() == mFirst:lower() then
+    peerShort = pRest
+  end
+  tooltip.__dbhUnitBusy = true
+  pcall(function()
+    tooltip:AddLine(" ")
+    tooltip:AddLine("DualBoxHelper (Combined):", 0.30, 0.79, 0.94)
+    for _, obj in ipairs(matches) do
+      local status
+      local r, g, b
+      if obj.isReady then
+        status = "Ready!"
+        r, g, b = 0.30, 0.88, 0.48
+      else
+        status = string.format("%d left", obj.remaining or 0)
+        r, g, b = 0.96, 0.82, 0.32
+      end
+      tooltip:AddDoubleLine(
+        string.format("  %s", obj.itemName),
+        string.format("%d/%d (You:%d %s:%d — %s)", obj.totalOwned or 0, obj.totalReq or 0, obj.myOwned or 0, peerShort, obj.peerOwned or 0, status),
+        0.92, 0.95, 1.0,
+        r, g, b
+      )
+    end
+  end)
+  tooltip.__dbhUnitBusy = nil
+end
+
 function BagOverlay:InstallTooltipHooks()
   if tooltipHooked then
     return
@@ -342,12 +547,20 @@ function BagOverlay:InstallTooltipHooks()
     TooltipDataProcessor.AddTooltipPostCall(Enum.TooltipDataType.Item, function(tooltip, data)
       BagOverlay:AddTooltipLines(tooltip, data)
     end)
+    if Enum.TooltipDataType.Unit then
+      TooltipDataProcessor.AddTooltipPostCall(Enum.TooltipDataType.Unit, function(tooltip)
+        BagOverlay:AddUnitTooltipLines(tooltip)
+      end)
+    end
     return
   end
 
   if GameTooltip and type(GameTooltip.HookScript) == "function" then
     GameTooltip:HookScript("OnTooltipSetItem", function(owner)
       BagOverlay:AddTooltipLines(owner, nil)
+    end)
+    GameTooltip:HookScript("OnTooltipSetUnit", function(owner)
+      BagOverlay:AddUnitTooltipLines(owner)
     end)
   end
 end

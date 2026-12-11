@@ -23,6 +23,8 @@ local COLORS = {
   purple = { 0.74, 0.56, 0.96, 1.0 },
   gearOut = { 0.25, 0.92, 0.78, 1.0 },
   gearIn = { 0.45, 0.82, 1.00, 1.0 },
+  profOut = { 0.98, 0.68, 0.28, 1.0 },
+  profIn = { 0.56, 0.88, 0.98, 1.0 },
 }
 
 local function ApplyBackdrop(frame, bg, border)
@@ -142,6 +144,9 @@ function UI:CreateBadge()
       end
       if DBH.BankSync then
         DBH.BankSync:ScanAndSync(true)
+      end
+      if DBH.ProfSync then
+        DBH.ProfSync:ScanAndSync(true)
       end
     else
       UI:ToggleMainFrame()
@@ -304,6 +309,15 @@ local function CreateRow(parent, index)
             0.85, 0.78, 0.45, true
           )
         end
+      elseif self.entry.profFull then
+        local who = (self.entry.kind == "OUT" or self.entry.kind == "PROF_OUT" or self.entry.kind == "BANK_WITHDRAW" or self.entry.kind == "BANK_TRADE_OUT")
+          and (DBH.state.activePeer and DBH:ShortName(DBH.state.activePeer) or "Partner")
+          or DBH:ShortName(DBH:GetPlayerFullName())
+        GameTooltip:AddLine(" ")
+        GameTooltip:AddLine(
+          string.format("DualBoxHelper: Smart Profession Routing -> %s (%s)", who, self.entry.profFull),
+          0.98, 0.74, 0.34, true
+        )
       end
       GameTooltip:Show()
     end
@@ -420,35 +434,65 @@ function UI:CreateMainFrame()
 
   local modeLabel = modeRow:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
   modeLabel:SetPoint("LEFT", 2, 0)
-  modeLabel:SetText("Stack rule:")
+  modeLabel:SetText("Rule:")
   modeLabel:SetTextColor(COLORS.muted[1], COLORS.muted[2], COLORS.muted[3])
 
   local modeButtons = {}
-  local btnBalance = CreatePillButton(modeRow, 78, 22, "Balance", function()
+  local btnBalance = CreatePillButton(modeRow, 68, 22, "Balance", function()
     DBH:SetDirectionPolicy("balance", nil, true)
   end)
-  btnBalance:SetPoint("LEFT", modeLabel, "RIGHT", 8, 0)
+  btnBalance:SetPoint("LEFT", modeLabel, "RIGHT", 6, 0)
   modeButtons.balance = btnBalance
 
-  local btnOneWay = CreatePillButton(modeRow, 76, 22, "One-Way", function()
+  local btnOneWay = CreatePillButton(modeRow, 68, 22, "One-Way", function()
     DBH:SetDirectionPolicy("oneway", nil, true)
   end)
-  btnOneWay:SetPoint("LEFT", btnBalance, "RIGHT", 6, 0)
+  btnOneWay:SetPoint("LEFT", btnBalance, "RIGHT", 5, 0)
   modeButtons.oneway = btnOneWay
 
-  local btnMe = CreatePillButton(modeRow, 88, 22, "Keep on Me", function()
+  local btnMe = CreatePillButton(modeRow, 76, 22, "Keep Me", function()
     DBH:SetDirectionPolicy("keeper", DBH:GetPlayerFullName(), true)
   end)
-  btnMe:SetPoint("LEFT", btnOneWay, "RIGHT", 6, 0)
+  btnMe:SetPoint("LEFT", btnOneWay, "RIGHT", 5, 0)
   modeButtons.me = btnMe
 
-  local btnPartner = CreatePillButton(modeRow, 94, 22, "Keep Partner", function()
+  local btnPartner = CreatePillButton(modeRow, 86, 22, "Keep Alt", function()
     if DBH.state.activePeer then
       DBH:SetDirectionPolicy("keeper", DBH.state.activePeer, true)
     end
   end)
-  btnPartner:SetPoint("LEFT", btnMe, "RIGHT", 6, 0)
+  btnPartner:SetPoint("LEFT", btnMe, "RIGHT", 5, 0)
   modeButtons.partner = btnPartner
+
+  local btnProfs = CreatePillButton(modeRow, 94, 22, "Smart Profs", function()
+    DBH.db.profRoutingEnabled = not DBH.db.profRoutingEnabled
+    if DBH.BagSync then
+      DBH.BagSync:Recompute()
+    end
+    if DBH.BankSync then
+      DBH.BankSync:Recompute()
+    end
+  end)
+  btnProfs:SetPoint("RIGHT", 0, 0)
+  btnProfs:SetScript("OnEnter", function(selfBtn)
+    GameTooltip:SetOwner(selfBtn, "ANCHOR_TOP")
+    GameTooltip:SetText("Smart Profession Routing", 0.98, 0.74, 0.34)
+    GameTooltip:AddLine("Automatically sends Cloth to Tailor, Ore/Stone to Blacksmith/Engineer/Miner, Leather to Leatherworker, Herbs to Alchemist, and Dusts to Enchanter.", 1, 1, 1, true)
+    if DBH.ProfSync then
+      local myProfs = DBH.ProfSync:FormatProfList(DBH.state.localProfs and DBH.state.localProfs.profs)
+      GameTooltip:AddLine(" ")
+      GameTooltip:AddLine("You: " .. myProfs, 0.75, 0.90, 1, true)
+      if DBH.state.activePeer then
+        local peerProfs = DBH.ProfSync:FormatProfList(DBH.ProfSync:GetProfSetForChar(DBH.state.activePeer))
+        GameTooltip:AddLine(DBH:ShortName(DBH.state.activePeer) .. ": " .. peerProfs, 0.75, 0.90, 1, true)
+      end
+    end
+    GameTooltip:Show()
+  end)
+  btnProfs:SetScript("OnLeave", function()
+    GameTooltip:Hide()
+  end)
+  modeButtons.profs = btnProfs
 
   f.modeButtons = modeButtons
 
@@ -585,6 +629,9 @@ function UI:CreateMainFrame()
     end
     if DBH.BankSync then
       DBH.BankSync:ScanAndSync(true)
+    end
+    if DBH.ProfSync then
+      DBH.ProfSync:ScanAndSync(true)
     end
   end)
   f.syncBtn = syncBtn
@@ -732,14 +779,30 @@ function UI:RenderRows()
           row.dirTag:SetText("BANK")
           row.dirTag:SetTextColor(COLORS.purple[1], COLORS.purple[2], COLORS.purple[3])
           row.mathText:SetText(string.format("|cffbd8ff5-%d slot%s|r (%d/%d)", entry.slotsSaved, entry.slotsSaved == 1 and "" or "s", entry.count, entry.maxStack))
+        elseif entry.kind == "PROF_OUT" then
+          row.dirTag:SetText("MAT ->")
+          row.dirTag:SetTextColor(COLORS.profOut[1], COLORS.profOut[2], COLORS.profOut[3])
+          row.mathText:SetText(string.format("|cfffab048-%d|r  |cffc0ccd8%s|r", entry.qty, entry.profShort or "Prof"))
+        elseif entry.kind == "PROF_IN" then
+          row.dirTag:SetText("<- MAT")
+          row.dirTag:SetTextColor(COLORS.profIn[1], COLORS.profIn[2], COLORS.profIn[3])
+          row.mathText:SetText(string.format("|cff8fe0fa+%d|r  |cffc0ccd8%s|r", entry.qty, entry.profShort or "Prof"))
         elseif entry.kind == "OUT" then
           row.dirTag:SetText("GIVE ->")
           row.dirTag:SetTextColor(COLORS.good[1], COLORS.good[2], COLORS.good[3])
-          row.mathText:SetText(string.format("|cff4ce080-%d|r  (%d+%d/%d)", entry.qty, entry.qty, entry.receiverExisting, entry.maxStack))
+          if entry.profShort then
+            row.mathText:SetText(string.format("|cff4ce080-%d|r |cfffab048%s|r (%d/%d)", entry.qty, entry.profShort, entry.qty + entry.receiverExisting, entry.maxStack))
+          else
+            row.mathText:SetText(string.format("|cff4ce080-%d|r  (%d+%d/%d)", entry.qty, entry.qty, entry.receiverExisting, entry.maxStack))
+          end
         elseif entry.kind == "IN" then
           row.dirTag:SetText("<- GET")
           row.dirTag:SetTextColor(COLORS.gold[1], COLORS.gold[2], COLORS.gold[3])
-          row.mathText:SetText(string.format("|cfff5c747+%d|r  (%d+%d/%d)", entry.qty, entry.receiverExisting, entry.qty, entry.maxStack))
+          if entry.profShort then
+            row.mathText:SetText(string.format("|cfff5c747+%d|r |cfffab048%s|r (%d/%d)", entry.qty, entry.profShort, entry.qty + entry.receiverExisting, entry.maxStack))
+          else
+            row.mathText:SetText(string.format("|cfff5c747+%d|r  (%d+%d/%d)", entry.qty, entry.receiverExisting, entry.qty, entry.maxStack))
+          end
         else
           row.dirTag:SetText("LOCAL")
           row.dirTag:SetTextColor(COLORS.purple[1], COLORS.purple[2], COLORS.purple[3])
@@ -851,7 +914,9 @@ function UI:UpdateActionButtons()
     return
   end
 
-  local outgoingCount = (plan and plan.outgoing and #plan.outgoing or 0) + (plan and plan.gearOutgoing and #plan.gearOutgoing or 0)
+  local outgoingCount = (plan and plan.outgoing and #plan.outgoing or 0)
+    + (plan and plan.gearOutgoing and #plan.gearOutgoing or 0)
+    + (plan and plan.profOutgoing and #plan.profOutgoing or 0)
 
   if DBH.state.tradeOpen and DBH.TradeHelper then
     local unstagedCount, totalOut = DBH.TradeHelper:GetUnstagedOutgoingCount()
@@ -883,6 +948,7 @@ function UI:Refresh()
   local crossSaved = plan and plan.crossSlotsSaved or 0
   local selfSaved = plan and plan.localSelfSlotsSaved or 0
   local gearCount = plan and plan.gearUpgradeCount or 0
+  local profCount = plan and plan.profMatCount or 0
   local readyQuests = qPlan and qPlan.readyQuests or 0
   local totalQuests = qPlan and qPlan.totalQuests or 0
   local bankSaved = bPlan and ((bPlan.crossSlotsSaved or 0) + (bPlan.localDepositCount or 0)) or 0
@@ -917,6 +983,9 @@ function UI:Refresh()
     elseif crossSaved > 0 then
       self.badge.dot:SetVertexColor(COLORS.good[1], COLORS.good[2], COLORS.good[3], 1)
       self.badge.text:SetText(string.format("DBH: Save %d slot%s!", crossSaved, crossSaved == 1 and "" or "s"))
+    elseif profCount > 0 then
+      self.badge.dot:SetVertexColor(COLORS.profOut[1], COLORS.profOut[2], COLORS.profOut[3], 1)
+      self.badge.text:SetText(string.format("DBH: %d craft mat%s!", profCount, profCount == 1 and "" or "s"))
     elseif readyQuests > 0 then
       self.badge.dot:SetVertexColor(COLORS.gold[1], COLORS.gold[2], COLORS.gold[3], 1)
       self.badge.text:SetText(string.format("DBH: %d quest%s ready!", readyQuests, readyQuests == 1 and "" or "s"))
@@ -984,6 +1053,9 @@ function UI:Refresh()
   f.modeButtons.oneway:SetActive(mode == "oneway")
   f.modeButtons.me:SetActive(mode == "keeper" and keeper == meLower)
   f.modeButtons.partner:SetActive(mode == "keeper" and keeper ~= nil and keeper ~= meLower)
+  if f.modeButtons.profs then
+    f.modeButtons.profs:SetActive(DBH.db and DBH.db.profRoutingEnabled)
+  end
 
   -- Summary text
   if isBankTab then
@@ -1059,8 +1131,10 @@ function UI:Refresh()
       ))
     elseif crossSaved > 0 then
       f.savingsText:SetText(string.format("|cff4ce080Can free %d bag slot%s with %s!|r", crossSaved, crossSaved == 1 and "" or "s", peerShort))
+    elseif profCount > 0 then
+      f.savingsText:SetText(string.format("|cfffab048%d craft mat%s to route by profession with %s!|r", profCount, profCount == 1 and "" or "s", peerShort))
     else
-      f.savingsText:SetText(string.format("|cff4cc9f0Optimal with %s (0 slots or upgrades to trade)|r", peerShort))
+      f.savingsText:SetText(string.format("|cff4cc9f0Optimal with %s (0 slots, gear, or mats to trade)|r", peerShort))
     end
     f.bagsText:SetText(string.format(
       "%s: %d/%d free   |   %s: %d/%d free",
@@ -1150,7 +1224,16 @@ function UI:Refresh()
         qty = rec.qty,
         receiverExisting = rec.receiverExisting,
         maxStack = rec.maxStack,
+        profID = rec.profID,
+        profShort = rec.profShort,
+        profFull = rec.profFull,
       })
+    end
+    for _, pm in ipairs(plan.profOutgoing or {}) do
+      table.insert(display, pm)
+    end
+    for _, pm in ipairs(plan.profIncoming or {}) do
+      table.insert(display, pm)
     end
     for _, loc in ipairs(plan.localSelfItems or {}) do
       table.insert(display, {

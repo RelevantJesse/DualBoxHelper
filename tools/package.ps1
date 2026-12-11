@@ -13,6 +13,7 @@ $addonFiles = @(
     'DualBoxHelper.toc',
     'Core.lua',
     'Comm.lua',
+    'ProfSync.lua',
     'BagSync.lua',
     'BankSync.lua',
     'GearSync.lua',

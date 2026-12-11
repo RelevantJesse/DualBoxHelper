@@ -523,12 +523,14 @@ function QuestSync:ComputeQuestPlan(localQ, peerQ)
           allReady = false
         end
 
+        local confirmedTradeable = (e.myState == "T") or (e.peerState == "T") or (myBagState == "T") or (peerBagState == "T")
         local objSummary = {
           questID = qID,
           title = title,
           itemName = e.itemName,
           key = e.key,
           itemID = itemID,
+          confirmedTradeable = confirmedTradeable,
           myReq = e.myReq,
           peerReq = e.peerReq,
           totalReq = totalReq,

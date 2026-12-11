@@ -1,7 +1,7 @@
 local ADDON_NAME, DBH = ...
 
 DBH.name = ADDON_NAME
-DBH.version = "0.4.2"
+DBH.version = "0.5.1"
 DBH.prefix = "DBH1"
 
 DBH.defaults = {
@@ -10,6 +10,8 @@ DBH.defaults = {
   manualPartner = nil,       -- optional whisper partner when not grouped
   pawnEnabled = true,        -- auto-suggest tradeable Pawn gear upgrades when Pawn is active
   pawnIncludeHigherLevel = false,
+  profRoutingEnabled = true, -- route cloth->Tailor, ore->BS/Eng/Miner, leather->LW, herbs->Alch, etc.
+  proactiveProfMats = true,  -- also suggest sending craft mats even when the crafter holds 0
   showBadge = true,
   showBadgeOnlyWithSavings = false,
   autoShowOnSavings = false,
@@ -26,6 +28,8 @@ DBH.state = {
   peers = {},                 -- [normalizedName] = snapshot
   activePeer = nil,           -- normalizedName currently selected
   lastPlan = nil,
+  localProfs = nil,           -- local learned professions snapshot
+  peerProfs = {},             -- [peerKey] = peer professions snapshot
   bankOpen = false,
   localBank = nil,            -- local bank snapshot (live or cached)
   peerBanks = {},             -- [peerKey] = peer bank snapshot
@@ -377,10 +381,11 @@ end
 local function PrintHelp()
   DBH:Print("Commands:")
   DBH:Print("  /dbh - Toggle the DualBoxHelper window")
-  DBH:Print("  /dbh sync - Force bag, bank, gear & quest sync with partner")
+  DBH:Print("  /dbh sync - Force bag, bank, prof, gear & quest sync with partner")
   DBH:Print("  /dbh bank - Open the Bank Sync tab")
   DBH:Print("  /dbh quests - Open the combined Quests tab")
   DBH:Print("  /dbh tracker - Toggle the floating quest supply mini-tracker")
+  DBH:Print("  /dbh profs [on|off|mats] - Show/toggle smart profession mat routing")
   DBH:Print("  /dbh mode balance | oneway | me | partner - Set stack direction rule")
   DBH:Print("  /dbh pawn - Toggle Pawn gear upgrade recommendations (requires Pawn)")
   DBH:Print("  /dbh partner <Name> - Set optional whisper partner when ungrouped (/dbh partner clear)")
@@ -413,7 +418,35 @@ SlashCmdList["DUALBOXHELPER"] = function(msg)
       DBH.UI:RefreshQuestTracker()
     end
     DBH:Print("Quest supply mini-tracker " .. (DBH.db.showQuestTracker and "enabled (auto-shows when on collect quests)." or "hidden."))
+  elseif cmd == "profs" or cmd == "prof" then
+    local sub = (rest or ""):lower()
+    if sub == "on" then
+      DBH.db.profRoutingEnabled = true
+    elseif sub == "off" then
+      DBH.db.profRoutingEnabled = false
+    elseif sub == "mats" then
+      DBH.db.proactiveProfMats = not DBH.db.proactiveProfMats
+    elseif sub == "" then
+      if DBH.ProfSync then
+        DBH.ProfSync:PrintStatus()
+      end
+      return
+    else
+      DBH.db.profRoutingEnabled = not DBH.db.profRoutingEnabled
+    end
+    if DBH.ProfSync then
+      DBH.ProfSync:PrintStatus()
+    end
+    if DBH.BagSync then
+      DBH.BagSync:Recompute()
+    end
+    if DBH.BankSync then
+      DBH.BankSync:Recompute()
+    end
   elseif cmd == "sync" then
+    if DBH.ProfSync then
+      DBH.ProfSync:ScanAndSync(true)
+    end
     if DBH.BagSync then
       DBH.BagSync:ScanAndSync(true)
     end
@@ -426,7 +459,7 @@ SlashCmdList["DUALBOXHELPER"] = function(msg)
     if DBH.QuestSync then
       DBH.QuestSync:ScanAndSync(true)
     end
-    DBH:Print("Requested bag, bank, gear & quest sync with partner.")
+    DBH:Print("Requested full bag, bank, prof, gear & quest sync with partner.")
   elseif cmd == "pawn" then
     DBH.db.pawnEnabled = not DBH.db.pawnEnabled
     local pawnLoaded = DBH.GearSync and DBH.GearSync:IsPawnActive()
@@ -512,6 +545,9 @@ bootFrame:SetScript("OnEvent", function(_, event, arg1)
     end
     if DBH.Comm then
       DBH.Comm:Initialize()
+    end
+    if DBH.ProfSync then
+      DBH.ProfSync:Initialize()
     end
     if DBH.BagSync then
       DBH.BagSync:Initialize()

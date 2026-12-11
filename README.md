@@ -9,6 +9,7 @@ A lightweight, 100% ToS-compliant World of Warcraft Forever (`16001`) addon buil
 - Detects every shared stackable item where merging partial stacks frees a full bag slot (e.g., 4 Linen Cloth + 5 Linen Cloth -> 9/20, freeing 1 slot — even when both characters are at 0 free slots!).
 - Ignores soulbound, quest, and lootable items, and counts general bag slots separately from quivers/specialty bags.
 - Also flags **local self-stacking** opportunities if a single character has unstacked partials in their own bags.
+- **Smart Profession Routing (`Smart Profs`):** Automatically detects both characters' learned professions and routes Trade Goods to the rightful crafter in both Bags and Bank (Cloth -> Tailor, Ore/Stone -> Blacksmith/Engineer/Miner, Leather -> Leatherworker, Herbs -> Alchemist, Dusts/Essences -> Enchanter, etc.) — even proactively handing off mats when the crafter currently holds `0` (while protecting items needed for your active quests).
 - **4 synchronized stack-direction rules** (synced across both clients):
   - **Balance** — frees slots on whichever character has fewer free spaces, keeping both bags even.
   - **One-Way** — funnels all partial stacks in one direction for fewer clicks.
@@ -26,7 +27,7 @@ A lightweight, 100% ToS-compliant World of Warcraft Forever (`16001`) addon buil
 
 ### 3. Combined Tradeable Quest Supply & Turn-In Split
 - Tracks **uncapped** combined bag counts across both characters for tradeable item-collection quests (like *Westfall Stew*, *Goretusk Liver Pie*, or *Green Hills of Stranglethorn*), solving WoW's per-character objective cap (`3/3`) that hides surplus items in Questie/RestedXP.
-- Displays live combined progress (`6/6`) in both a **Quests** tab inside `/dbh` and a compact, auto-hiding **DBH Quest Supply** mini-tracker HUD, plus adds combined totals directly to bag item tooltips.
+- Displays live combined progress (`6/6`) in both a **Quests** tab inside `/dbh` and a compact, auto-hiding **DBH Quest Supply** mini-tracker HUD, adds combined totals to bag item tooltips, and appends a **`DualBoxHelper (Combined):`** block when hovering quest mobs (integrating with **Questie** while strictly excluding soulbound quest drops).
 - Alerts you the moment combined totals hit 100% for both characters, flags when a partner is missing the quest, and excludes soulbound quest drops automatically.
 - **One-Click Quest Split at Turn-In:** Keep everything stacked on one character while farming to save bag slots, then click **`DBH: Quest Split`** when trading at the quest giver to automatically split exact needed counts straight into the trade window.
 
@@ -44,6 +45,7 @@ A lightweight, 100% ToS-compliant World of Warcraft Forever (`16001`) addon buil
 | `/dbh quests` | Open the combined Quests tab |
 | `/dbh tracker` | Toggle the auto-hiding quest supply mini-tracker HUD |
 | `/dbh sync` | Force a bag, bank, gear & quest sync with your partner |
+| `/dbh profs [on\|off\|mats]` | View detected professions or toggle Smart Profession Routing / proactive mat handoffs |
 | `/dbh mode balance \| oneway \| me \| partner` | Switch stack-direction rule |
 | `/dbh pawn` | Toggle Pawn gear upgrade recommendations |
 | `/dbh partner <Name>` | Set optional whisper partner when ungrouped (`/dbh partner clear` to reset) |

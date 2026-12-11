@@ -8,6 +8,7 @@ manual-changelog:
 ignore:
   - .github
   - .gitignore
+  - assets
   - tools
   - dist
   - "*.zip"

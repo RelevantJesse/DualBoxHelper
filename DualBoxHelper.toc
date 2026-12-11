@@ -8,8 +8,7 @@
 ## X-Category: Inventory
 ## X-License: MIT
 ## X-Website: https://github.com/RelevantJesse/DualBoxHelper
-# Uncomment and set your Project ID after creating the project on CurseForge:
-# ## X-Curse-Project-ID: 0000000
+## X-Curse-Project-ID: 1867603
 
 Core.lua
 Comm.lua

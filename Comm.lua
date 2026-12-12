@@ -4,9 +4,62 @@ local Comm = {}
 DBH.Comm = Comm
 
 local MAX_CHUNK_PAYLOAD = 205
+local PACE_INTERVAL = 0.12
+local THROTTLE_BACKOFF = 0.55
+local MAX_FRAME_RETRIES = 6
 local nextMessageID = 0
 local incomingBuffers = {} -- [sender][msgId] = { total = n, received = k, parts = {}, createdAt = t }
+local outboundQueue = {}   -- FIFO of { msgType, frame, channel, target, retries }
+local drainScheduled = false
 local lastHelloSent = 0
+
+local function IsThrottleResult(res)
+  if res == false then
+    return true
+  end
+  if type(res) == "number" and Enum and Enum.SendAddonMessageResult then
+    if res == Enum.SendAddonMessageResult.ThrottleLimitExceeded
+       or res == Enum.SendAddonMessageResult.ChannelThrottle
+       or res == Enum.SendAddonMessageResult.AddonMessageThrottle then
+      return true
+    end
+  end
+  return false
+end
+
+local function ScheduleDrain(delay)
+  if drainScheduled or #outboundQueue == 0 then
+    return
+  end
+  drainScheduled = true
+  local wait = delay or PACE_INTERVAL
+  if C_Timer and C_Timer.After then
+    C_Timer.After(wait, function()
+      drainScheduled = false
+      Comm:DrainOutbound()
+    end)
+  else
+    drainScheduled = false
+    Comm:DrainOutbound()
+  end
+end
+
+function Comm:DrainOutbound()
+  if #outboundQueue == 0 then
+    return
+  end
+  local item = table.remove(outboundQueue, 1)
+  local ok, res = pcall(DBH.API.SendAddonMessage, DBH.prefix, item.frame, item.channel, item.target)
+  if (not ok or IsThrottleResult(res)) and (item.retries or 0) < MAX_FRAME_RETRIES then
+    item.retries = (item.retries or 0) + 1
+    table.insert(outboundQueue, 1, item)
+    ScheduleDrain(THROTTLE_BACKOFF)
+    return
+  end
+  if #outboundQueue > 0 then
+    ScheduleDrain(PACE_INTERVAL)
+  end
+end
 
 local function GetGroupChannel()
   if IsInGroup(LE_PARTY_CATEGORY_INSTANCE) then
@@ -25,7 +78,7 @@ local function CleanupOldBuffers()
   local now = GetTime()
   for sender, byId in pairs(incomingBuffers) do
     for msgId, buf in pairs(byId) do
-      if now - (buf.createdAt or 0) > 15 then
+      if now - (buf.createdAt or 0) > 35 then
         byId[msgId] = nil
       end
     end
@@ -55,6 +108,28 @@ function Comm:SendRaw(payload, explicitTarget)
     return
   end
 
+  local msgType = payload:match("^([^|]+)") or ""
+  -- Drop any older unsent full-state messages of the same type still waiting in the queue
+  -- (only drop if its first chunk hasn't been sent yet, so we never orphan a half-sent message)
+  if msgType == "S" or msgType == "B" or msgType == "G" or msgType == "U" or msgType == "Q" or msgType == "R" then
+    local startedIds = {}
+    for _, qItem in ipairs(outboundQueue) do
+      if qItem.msgType == msgType and qItem.chunkIdx and qItem.chunkIdx > 1 then
+        startedIds[qItem.msgId] = true
+      end
+    end
+    local filtered = {}
+    for _, qItem in ipairs(outboundQueue) do
+      local sameTarget = (qItem.channel == channel and qItem.target == target)
+      if qItem.msgType == msgType and sameTarget and not startedIds[qItem.msgId] then
+        -- superseded before chunk 1 went out
+      else
+        table.insert(filtered, qItem)
+      end
+    end
+    outboundQueue = filtered
+  end
+
   nextMessageID = (nextMessageID % 9999) + 1
   local msgId = tostring(nextMessageID)
 
@@ -63,16 +138,19 @@ function Comm:SendRaw(payload, explicitTarget)
     local startPos = (idx - 1) * MAX_CHUNK_PAYLOAD + 1
     local part = payload:sub(startPos, startPos + MAX_CHUNK_PAYLOAD - 1)
     local frame = string.format("M:%s:%d:%d:%s", msgId, idx, total, part)
+    table.insert(outboundQueue, {
+      msgType = msgType,
+      msgId = msgId,
+      chunkIdx = idx,
+      frame = frame,
+      channel = channel,
+      target = target,
+      retries = 0,
+    })
+  end
 
-    if idx <= 2 or not C_Timer or not C_Timer.After then
-      DBH.API.SendAddonMessage(DBH.prefix, frame, channel, target)
-    else
-      local delay = (idx - 2) * 0.08
-      local c, t, f = channel, target, frame
-      C_Timer.After(delay, function()
-        DBH.API.SendAddonMessage(DBH.prefix, f, c, t)
-      end)
-    end
+  if not drainScheduled then
+    self:DrainOutbound()
   end
 end
 
@@ -258,15 +336,24 @@ function Comm:Initialize()
   local frame = CreateFrame("Frame")
   frame:RegisterEvent("CHAT_MSG_ADDON")
   frame:RegisterEvent("GROUP_ROSTER_UPDATE")
+  frame:RegisterEvent("PLAYER_ENTERING_WORLD")
   frame:SetScript("OnEvent", function(_, event, ...)
     if event == "CHAT_MSG_ADDON" then
       Comm:OnAddonMessage(...)
+    elseif event == "PLAYER_ENTERING_WORLD" then
+      if C_Timer and C_Timer.After then
+        C_Timer.After(2.0, function()
+          if GetGroupChannel() or (DBH.db and DBH.db.manualPartner) then
+            Comm:SendHello(true)
+          end
+        end)
+      end
     elseif event == "GROUP_ROSTER_UPDATE" then
       if DBH.BagSync then
         DBH.BagSync:PruneMissingPeers()
       end
       if C_Timer and C_Timer.After then
-        C_Timer.After(0.6, function()
+        C_Timer.After(0.8, function()
           if DBH.ProfSync then
             DBH.ProfSync:ScanAndSync(true)
           end
@@ -286,4 +373,19 @@ function Comm:Initialize()
       end
     end
   end)
+
+  -- Self-healing check: if grouped and missing peer bag or quest snapshot (e.g. after /reload or zoning), re-handshake
+  if C_Timer and C_Timer.NewTicker then
+    C_Timer.NewTicker(12.0, function()
+      if not GetGroupChannel() and not (DBH.db and DBH.db.manualPartner) then
+        return
+      end
+      local peer = DBH.state.activePeer
+      local missingPeer = (not peer) or (peer == DBH.state.mockPeerName)
+      local missingQuests = peer and (not DBH.state.peerQuests or not DBH.state.peerQuests[peer])
+      if missingPeer or missingQuests then
+        Comm:SendHello(true)
+      end
+    end)
+  end
 end

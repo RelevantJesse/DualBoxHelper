@@ -374,6 +374,9 @@ function QuestSync:OnPeerQuests(sender, payload)
   end
 
   DBH.state.peerQuests[snap.name] = snap
+  if not DBH.state.activePeer or DBH.state.activePeer == DBH.state.mockPeerName then
+    DBH.state.activePeer = snap.name
+  end
   -- Rescan locally in case partner has a quest whose items we happen to hold in bags
   self:ScanLocalQuests()
   self:Recompute()
@@ -383,28 +386,60 @@ end
 -- Combined Dualbox Quest Plan & Split Calculator
 -- =========================================================================
 
-local function LookupOwnedForSnapshot(snap, lowerName)
-  if not snap then
+local function LookupOwnedInBagSnapshot(bagSnap, lowerName, itemID)
+  if not bagSnap or type(bagSnap.items) ~= "table" then
     return 0, "U", 0
   end
-  if snap.bagByName and snap.bagByName[lowerName] then
-    local b = snap.bagByName[lowerName]
-    if b.unboundCount > 0 then
-      return b.unboundCount, "T", b.itemID or 0
-    elseif b.boundCount > 0 then
-      return 0, "B", b.itemID or 0
+  if itemID and itemID > 0 and bagSnap.items[itemID] then
+    local cnt = bagSnap.items[itemID].count or 0
+    if cnt > 0 then
+      return cnt, "T", itemID
     end
   end
-  for _, q in pairs(snap.quests or {}) do
-    for _, o in ipairs(q.objectives or {}) do
-      if o.itemName and o.itemName:lower() == lowerName then
-        return o.unboundCount or 0, o.boundState or "U", o.itemID or 0
+  if lowerName and lowerName ~= "" then
+    for id, entry in pairs(bagSnap.items) do
+      if entry and (entry.count or 0) > 0 then
+        local nm = DBH.API.GetItemInfo(id)
+        if nm and nm:lower() == lowerName then
+          return entry.count, "T", id
+        end
       end
     end
   end
-  local extra = snap.extraItems and snap.extraItems[lowerName]
-  if extra then
-    return extra.unboundCount or 0, extra.boundState or "U", extra.itemID or 0
+  return 0, "U", 0
+end
+
+local function LookupOwnedForSnapshot(snap, lowerName, fallbackBagSnap, itemID)
+  if snap then
+    if snap.bagByName and snap.bagByName[lowerName] then
+      local b = snap.bagByName[lowerName]
+      if b.unboundCount > 0 then
+        return b.unboundCount, "T", b.itemID or 0
+      elseif b.boundCount > 0 then
+        return 0, "B", b.itemID or 0
+      end
+    end
+    for _, q in pairs(snap.quests or {}) do
+      for _, o in ipairs(q.objectives or {}) do
+        if o.itemName and o.itemName:lower() == lowerName then
+          if (o.unboundCount or 0) > 0 or o.boundState == "B" then
+            return o.unboundCount or 0, o.boundState or "U", o.itemID or 0
+          end
+        end
+      end
+    end
+    local extra = snap.extraItems and snap.extraItems[lowerName]
+    if extra and ((extra.unboundCount or 0) > 0 or extra.boundState == "B") then
+      return extra.unboundCount or 0, extra.boundState or "U", extra.itemID or 0
+    end
+  end
+
+  -- Fallback to synced tradeable BagSync snapshot (covers items held by partner even before Q| arrives or when partner doesn't have the quest)
+  if fallbackBagSnap then
+    local cnt, st, id = LookupOwnedInBagSnapshot(fallbackBagSnap, lowerName, itemID)
+    if cnt > 0 then
+      return cnt, st, id
+    end
   end
   return 0, "U", 0
 end
@@ -495,8 +530,10 @@ function QuestSync:ComputeQuestPlan(localQ, peerQ)
     local allReady = true
 
     for _, e in ipairs(objOrder) do
-      local myOwned, myBagState, myItemID = LookupOwnedForSnapshot(localQ, e.key)
-      local peerOwned, peerBagState, peerItemID = LookupOwnedForSnapshot(peerQ, e.key)
+      local peerKey = (peerQ and peerQ.name) or DBH.state.activePeer
+      local peerBags = peerKey and DBH.state.peers and DBH.state.peers[peerKey] or nil
+      local myOwned, myBagState, myItemID = LookupOwnedForSnapshot(localQ, e.key, DBH.state.localSnapshot, e.itemID)
+      local peerOwned, peerBagState, peerItemID = LookupOwnedForSnapshot(peerQ, e.key, peerBags, (e.itemID > 0 and e.itemID) or myItemID)
 
       local isBound = (e.myState == "B") or (e.peerState == "B") or (myBagState == "B") or (peerBagState == "B")
       if not isBound then

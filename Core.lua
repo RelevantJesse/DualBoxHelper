@@ -1,7 +1,7 @@
 local ADDON_NAME, DBH = ...
 
 DBH.name = ADDON_NAME
-DBH.version = "0.5.1"
+DBH.version = "0.5.2"
 DBH.prefix = "DBH1"
 
 DBH.defaults = {
